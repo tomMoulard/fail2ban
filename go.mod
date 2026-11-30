@@ -4,6 +4,7 @@ go 1.27.1
 
 require (
 	github.com/stretchr/testify v1.12.1
+	github.com/traefik/yaegi v0.16.3
 	golang.org/x/net v0.63.0
 )
 
