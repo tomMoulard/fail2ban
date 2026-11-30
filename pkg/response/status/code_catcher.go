@@ -3,7 +3,6 @@ package status
 import (
 	"bufio"
 	"fmt"
-	"maps"
 	"net"
 	"net/http"
 )
@@ -86,7 +85,7 @@ func (cc *codeCatcher) WriteHeader(code int) {
 	if code >= 100 && code <= 199 {
 		// Multiple informational status codes can be used,
 		// so here the copy is not appending the values to not repeat them.
-		maps.Copy(cc.responseWriter.Header(), cc.Header())
+		copyHeader(cc.responseWriter.Header(), cc.Header())
 
 		cc.responseWriter.WriteHeader(code)
 
@@ -105,7 +104,7 @@ func (cc *codeCatcher) WriteHeader(code int) {
 
 	// The copy is not appending the values,
 	// to not repeat them in case any informational status code has been written.
-	maps.Copy(cc.responseWriter.Header(), cc.Header())
+	copyHeader(cc.responseWriter.Header(), cc.Header())
 
 	cc.responseWriter.WriteHeader(cc.code)
 	cc.headersSent = true
@@ -154,4 +153,15 @@ func (cc *codeCatcher) getCode() int {
 // to the fail2ban handler.
 func (cc *codeCatcher) isFilteredCode() bool {
 	return cc.caughtFilteredCode
+}
+
+// copyHeader sets every field of src on dst and keeps each value slice as is,
+// so a multi-value field such as Set-Cookie stays several fields.
+//
+// Do not replace the loop with maps.Copy: Traefik runs plugins in Yaegi, which
+// cannot interpret the generic functions of the maps package (issue #329).
+func copyHeader(dst, src http.Header) {
+	for k, v := range src {
+		dst[k] = v //nolint:modernize // Yaegi cannot interpret maps.Copy.
+	}
 }

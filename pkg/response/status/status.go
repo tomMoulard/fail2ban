@@ -3,7 +3,6 @@ package status
 
 import (
 	"fmt"
-	"maps"
 	"net/http"
 	"strings"
 
@@ -69,7 +68,7 @@ func (s *status) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	maps.Copy(w.Header(), catcher.Header())
+	copyHeader(w.Header(), catcher.Header())
 
 	w.WriteHeader(catcher.getCode())
 
