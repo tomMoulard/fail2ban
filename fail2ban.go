@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/tomMoulard/fail2ban/pkg/chain"
+	"github.com/tomMoulard/fail2ban/pkg/data"
 	"github.com/tomMoulard/fail2ban/pkg/fail2ban"
 	f2bHandler "github.com/tomMoulard/fail2ban/pkg/fail2ban/handler"
 	"github.com/tomMoulard/fail2ban/pkg/ipchecking"
@@ -36,6 +37,23 @@ type SourceCriterion struct {
 	// Useful when running behind a proxy/CDN (e.g. "Cf-Connecting-Ip" for Cloudflare).
 	// When empty, r.RemoteAddr is used.
 	RequestHeaderName string `yaml:"requestHeaderName"`
+
+	// IPStrategy selects the client IP among the IPs of the header, as the
+	// Traefik ipStrategy does. When RequestHeaderName is empty, and Depth is
+	// positive or ExcludedIPs is not empty, it reads the X-Forwarded-For
+	// header.
+	IPStrategy IPStrategy `yaml:"ipStrategy"`
+}
+
+// IPStrategy selects the client IP among the comma-separated IPs of a header.
+type IPStrategy struct {
+	// Depth, when positive, selects the Depth-th IP from the right: 1 is the
+	// rightmost IP. When Depth is set, ExcludedIPs is ignored.
+	Depth int `yaml:"depth"`
+
+	// ExcludedIPs (IPs or CIDRs) are skipped while the IPs are read from the
+	// right. The first IP that is not excluded is the client IP.
+	ExcludedIPs []string `yaml:"excludedIPs"`
 }
 
 // JailTypeInMemory is the jail type that keeps the jail in the memory of the
@@ -200,6 +218,15 @@ func New(ctx context.Context, next http.Handler, config *Config, _ string) (http
 		return nil, fmt.Errorf("error when Transforming rules: %w", err)
 	}
 
+	source, err := data.NewSource(
+		config.SourceCriterion.RequestHeaderName,
+		config.SourceCriterion.IPStrategy.Depth,
+		config.SourceCriterion.IPStrategy.ExcludedIPs,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse sourceCriterion: %w", err)
+	}
+
 	f2b, err := newFail2Ban(config.Jail, rules, allowNetIPs)
 	if err != nil {
 		return nil, err
@@ -224,7 +251,7 @@ func New(ctx context.Context, next http.Handler, config *Config, _ string) (http
 
 	c := chain.New(
 		next,
-		config.SourceCriterion.RequestHeaderName,
+		source,
 		denyHandler,
 		allowHandler,
 		uDeny.New(rules.URLRegexpBan, f2b, rules.Bantime, config.EnableBlockLogs, log),

@@ -515,6 +515,88 @@ func TestSourceCriterion(t *testing.T) {
 	})
 }
 
+func TestSourceCriterion_IPStrategy(t *testing.T) {
+	t.Parallel()
+
+	const (
+		trustedProxyAddr = "10.0.0.1"
+		spoofedIP        = "198.51.100.1"
+		deniedClientIP   = "203.0.113.99"
+	)
+
+	tests := []struct {
+		name         string
+		strategy     IPStrategy
+		forwardedFor string
+	}{
+		{
+			name:         "depth picks the ip that the trusted proxy appended, not the spoofed one",
+			strategy:     IPStrategy{Depth: 1},
+			forwardedFor: spoofedIP + ", " + deniedClientIP,
+		},
+		{
+			name:         "excludedIPs skip the trusted proxies",
+			strategy:     IPStrategy{ExcludedIPs: []string{"10.0.0.0/8"}},
+			forwardedFor: spoofedIP + ", " + deniedClientIP + ", 10.0.0.7",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := CreateConfig()
+			cfg.Rules.Bantime = "300s"
+			cfg.Rules.Findtime = "300s"
+			cfg.Rules.Maxretry = 20
+			cfg.Denylist = List{IP: []string{deniedClientIP}}
+			cfg.SourceCriterion = SourceCriterion{IPStrategy: test.strategy}
+
+			next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			})
+
+			handler, err := New(t.Context(), next, cfg, "fail2ban_test")
+			require.NoError(t, err)
+
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+			req.RemoteAddr = trustedProxyAddr + ":1234"
+			req.Header.Set("X-Forwarded-For", test.forwardedFor)
+
+			rw := httptest.NewRecorder()
+			handler.ServeHTTP(rw, req)
+
+			assert.Equal(t, http.StatusTooManyRequests, rw.Code)
+		})
+	}
+}
+
+func TestSourceCriterion_InvalidIPStrategy(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		strategy IPStrategy
+	}{
+		{name: "negative depth", strategy: IPStrategy{Depth: -1}},
+		{name: "invalid excluded ip", strategy: IPStrategy{ExcludedIPs: []string{"not-an-ip"}}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := CreateConfig()
+			cfg.SourceCriterion = SourceCriterion{IPStrategy: test.strategy}
+
+			next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
+
+			_, err := New(t.Context(), next, cfg, "fail2ban_test")
+			require.Error(t, err)
+		})
+	}
+}
+
 func TestFail2Ban_SuccessiveRequests(t *testing.T) {
 	t.Parallel()
 

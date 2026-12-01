@@ -397,3 +397,85 @@ func copyPluginSource(t *testing.T, src, dst string) {
 	})
 	require.NoError(t, err)
 }
+
+// TestPluginIPStrategyInYaegi checks that the sourceCriterion ipStrategy
+// selects the client IP from X-Forwarded-For when Yaegi runs the plugin.
+func TestPluginIPStrategyInYaegi(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		configure func(strategy reflect.Value)
+	}{
+		{
+			name: "depth",
+			configure: func(strategy reflect.Value) {
+				strategy.FieldByName("Depth").SetInt(1)
+			},
+		},
+		{
+			name: "excludedIPs",
+			configure: func(strategy reflect.Value) {
+				strategy.FieldByName("ExcludedIPs").Set(reflect.ValueOf([]string{"10.0.0.0/8"}))
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			// Each subtest has its own interpreter: one interpreter is not
+			// safe for concurrent calls while it builds its types.
+			goPath := t.TempDir()
+			copyPluginSource(t, filepath.Join("..", ".."), filepath.Join(goPath, "src", pluginImport))
+
+			i := interp.New(interp.Options{GoPath: goPath, Env: os.Environ()})
+			require.NoError(t, i.Use(stdlib.Symbols))
+
+			_, err := i.Eval(`import "` + pluginImport + `"`)
+			require.NoError(t, err)
+
+			fnCreateConfig, err := i.Eval("fail2ban.CreateConfig")
+			require.NoError(t, err)
+
+			fnNew, err := i.Eval("fail2ban.New")
+			require.NoError(t, err)
+
+			// Fill the configuration with reflection, as Traefik does.
+			cfg := fnCreateConfig.Call(nil)[0]
+			denyIPs := cfg.Elem().FieldByName("Denylist").FieldByName("IP")
+			denyIPs.Set(reflect.ValueOf([]string{"203.0.113.99"}))
+			test.configure(cfg.Elem().FieldByName("SourceCriterion").FieldByName("IPStrategy"))
+
+			next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			})
+
+			results := fnNew.Call([]reflect.Value{
+				reflect.ValueOf(t.Context()),
+				reflect.ValueOf(next),
+				cfg,
+				reflect.ValueOf("fail2ban"),
+			})
+			require.Len(t, results, 2)
+			require.Nil(t, results[1].Interface())
+
+			handler, ok := reflect.TypeAssert[http.Handler](results[0])
+			require.True(t, ok)
+
+			serve := func(forwardedFor string) int {
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+				req.RemoteAddr = "10.0.0.1:1234"
+				req.Header.Set("X-Forwarded-For", forwardedFor)
+				rw := httptest.NewRecorder()
+				handler.ServeHTTP(rw, req)
+
+				return rw.Code
+			}
+
+			assert.Equal(t, http.StatusOK, serve("203.0.113.99, 198.51.100.1"), "the spoofed leftmost IP is ignored")
+			assert.Equal(t, http.StatusTooManyRequests, serve("198.51.100.1, 203.0.113.99"), "the selected IP is denied")
+		})
+	}
+}

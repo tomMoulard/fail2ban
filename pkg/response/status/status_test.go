@@ -121,7 +121,7 @@ func TestStatus(t *testing.T) {
 
 			recorder := &httptest.ResponseRecorder{}
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.com/foo", nil)
-			req, err = data.ServeHTTP(recorder, req, "", nil)
+			req, err = data.ServeHTTP(recorder, req, data.Source{}, nil)
 			require.NoError(t, err)
 
 			var b bytes.Buffer
@@ -240,7 +240,7 @@ func TestHeaderCopying(t *testing.T) {
 			require.NoError(t, err)
 
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
-			req, err = data.ServeHTTP(httptest.NewRecorder(), req, "", nil)
+			req, err = data.ServeHTTP(httptest.NewRecorder(), req, data.Source{}, nil)
 			require.NoError(t, err)
 
 			d := data.GetData(req)
@@ -342,7 +342,7 @@ func TestMultiValueHeadersAreNotFolded(t *testing.T) {
 			require.NoError(t, err)
 
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
-			req, err = data.ServeHTTP(httptest.NewRecorder(), req, "", nil)
+			req, err = data.ServeHTTP(httptest.NewRecorder(), req, data.Source{}, nil)
 			require.NoError(t, err)
 
 			recorder := httptest.NewRecorder()

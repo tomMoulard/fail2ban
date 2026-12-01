@@ -99,10 +99,10 @@ func TestChain(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			c := New(test.finalHandler, "", test.handlers...)
+			c := New(test.finalHandler, data.Source{}, test.handlers...)
 			recorder := &httptest.ResponseRecorder{}
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.com/foo", nil)
-			req, err := data.ServeHTTP(recorder, req, "", nil)
+			req, err := data.ServeHTTP(recorder, req, data.Source{}, nil)
 			require.NoError(t, err)
 
 			c.ServeHTTP(recorder, req)
@@ -141,7 +141,7 @@ func TestChainOrder(t *testing.T) {
 		expectedCalled: 1,
 	}
 
-	ch := New(final, "", a, b, c)
+	ch := New(final, data.Source{}, a, b, c)
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.com/foo", nil)
 	ch.ServeHTTP(nil, r)
 
@@ -175,7 +175,7 @@ func TestChainRequestContext(t *testing.T) {
 		expectedCalled: 1,
 	}
 
-	ch := New(final, "", handler)
+	ch := New(final, data.Source{}, handler)
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.com/foo", nil)
 	ch.ServeHTTP(nil, r)
 
@@ -197,7 +197,7 @@ func TestChainRequestContextWithSourceCriterionHeader(t *testing.T) {
 
 	final := &mockHandler{expectedCalled: 1}
 
-	ch := New(final, headerName, handler)
+	ch := New(final, data.Source{HeaderName: headerName}, handler)
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.com/foo", nil)
 	r.Header.Set(headerName, clientIP)
 	ch.ServeHTTP(nil, r)
@@ -215,7 +215,7 @@ func TestChainMissingSourceCriterionHeader(t *testing.T) {
 
 	final := &mockHandler{expectedCalled: 1}
 
-	ch := New(final, "Cf-Connecting-Ip", handler)
+	ch := New(final, data.Source{HeaderName: "Cf-Connecting-Ip"}, handler)
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.com/foo", nil)
 	ch.ServeHTTP(nil, r)
 
@@ -231,7 +231,7 @@ func TestChainWithStatus(t *testing.T) {
 	final := &mockHandler{expectedCalled: 0}
 	status := &mockHandler{expectedCalled: 1}
 
-	ch := New(final, "", handler)
+	ch := New(final, data.Source{}, handler)
 	ch.WithStatus(status)
 
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.com/foo", nil)

@@ -73,9 +73,60 @@ testData:
 | Field | Description |
 |---|---|
 | `requestHeaderName` | HTTP header containing the real client IP. When empty (default) `r.RemoteAddr` is used. |
+| `ipStrategy.depth` | Selects the IP at this position from the right of the header. `1` is the rightmost IP. |
+| `ipStrategy.excludedIPs` | IPs or CIDRs to skip. The plugin reads the header from the right and selects the first IP that is not in this list. The plugin ignores this field when `depth` is set. |
 
 > **Note:** If the configured header is missing from an incoming request, the
 > plugin falls back to `r.RemoteAddr` and logs a warning.
+
+#### IP strategy
+
+A header such as `X-Forwarded-For` can hold several IPs: `client, proxy1,
+proxy2`. Each proxy appends the IP that it received the request from. Without
+`ipStrategy`, the plugin uses the leftmost IP. The client sends that IP, so a
+client can put any IP there to avoid a ban.
+
+Use `ipStrategy` to select an IP that one of your proxies appended. The
+options work like the
+[Traefik `ipStrategy`](https://doc.traefik.io/traefik/middlewares/http/ipallowlist/#ipstrategy).
+When `requestHeaderName` is empty, and `depth` is positive or `excludedIPs`
+is not empty, the plugin reads the `X-Forwarded-For` header. The plugin reads
+all the lines of the header, from the first line to the last line.
+
+```yml
+testData:
+  sourceCriterion:
+    requestHeaderName: "X-Forwarded-For"
+    ipStrategy:
+      # Use the IP that the last proxy received the request from.
+      depth: 1
+```
+
+```yml
+testData:
+  sourceCriterion:
+    ipStrategy:
+      # Skip the IPs of your proxies.
+      excludedIPs:
+        - "10.0.0.0/8"
+        - "192.168.1.7"
+```
+
+With `X-Forwarded-For: 1.1.1.1, 2.2.2.2, 10.0.0.1`:
+
+| Configuration | Client IP |
+|---|---|
+| no `ipStrategy` | `1.1.1.1` |
+| `depth: 1` | `10.0.0.1` |
+| `depth: 2` | `2.2.2.2` |
+| `depth: 4` | `r.RemoteAddr`, there is no 4th IP |
+| `excludedIPs: ["10.0.0.0/8"]` | `2.2.2.2` |
+| `excludedIPs: ["10.0.0.0/8", "2.2.2.2"]` | `1.1.1.1` |
+
+If the strategy selects no IP, or selects a value that is not a valid IP, the
+plugin falls back to `r.RemoteAddr` and logs a warning. If `depth` is negative
+or an entry in `excludedIPs` is not a valid IP or CIDR, the plugin does not
+start.
 
 ### Logs
 
@@ -110,7 +161,7 @@ The plugin levels are:
 |---|---|
 | `DEBUG` | Each blocked request (`IP blocked`). |
 | `INFO` | Each ban (`IP banned`) and each unban (`IP unbanned`). The plugin is disabled. |
-| `WARN` | A deprecated option. A missing or invalid IP in the `sourceCriterion` header. |
+| `WARN` | A deprecated option. A missing or invalid IP in the `sourceCriterion` header, or no IP selected by `ipStrategy`. |
 | `ERROR` | A failure: for example, the plugin cannot write the jail file or send a notification. |
 
 Several middlewares can share one [jail](#jail), so the jail entries do not
