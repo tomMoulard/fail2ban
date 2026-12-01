@@ -96,6 +96,17 @@ testData:
 |---|---|---|
 | `enableBlockLogs` | `true` | When `true`, a structured log entry is emitted each time an IP is blocked (denylist, ban, or status-code ban). Set to `false` to suppress these logs. |
 
+### Shared Jail
+
+By default, each middleware instance has its own jail. To share a jail across multiple routers using the same middleware name, set `sharedJail` to `true`:
+
+```yml
+testData:
+  sharedJail: true
+```
+
+When enabled, all routers using the same named middleware will share the same jail, allowing bans to propagate across subdomains.
+
 ### Allowlist
 You can allowlist some IP using this:
 ```yml
