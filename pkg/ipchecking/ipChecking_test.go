@@ -225,6 +225,8 @@ func TestNetIPContains(t *testing.T) {
 	cidrv61 := helpParseNetIP(t, "::1/124")
 	cidrv62 := helpParseNetIP(t, "::1:1/124")
 
+	ipv4Mapped := helpParseNetIP(t, "::ffff:127.0.0.1")
+
 	tests := []struct {
 		name     string
 		stringIP string
@@ -277,6 +279,30 @@ func TestNetIPContains(t *testing.T) {
 			name:     "IPv6 Match",
 			stringIP: "::1",
 			testedIP: cidrv61,
+			res:      true,
+		},
+		{
+			name:     "IPv4-mapped IPv6 match IPv4",
+			stringIP: "::ffff:127.0.0.1",
+			testedIP: ipv4,
+			res:      true,
+		},
+		{
+			name:     "IPv4-mapped IPv6 match IPv4 CIDR",
+			stringIP: "::ffff:127.0.0.1",
+			testedIP: cidrv41,
+			res:      true,
+		},
+		{
+			name:     "IPv4-mapped IPv6 No Match IPv4 CIDR",
+			stringIP: "::ffff:127.0.1.1",
+			testedIP: cidrv41,
+			res:      false,
+		},
+		{
+			name:     "IPv4 match IPv4-mapped IPv6 entry",
+			stringIP: "127.0.0.1",
+			testedIP: ipv4Mapped,
 			res:      true,
 		},
 		{
@@ -360,6 +386,21 @@ func TestNetIPsContains(t *testing.T) {
 		{
 			name:     "IPv6 No Match",
 			stringIP: "ff0X::101",
+			res:      false,
+		},
+		{
+			name:     "IPv4-mapped IPv6 match",
+			stringIP: "::ffff:127.0.0.1",
+			res:      true,
+		},
+		{
+			name:     "IPv4-mapped IPv6 match CIDR",
+			stringIP: "::ffff:10.0.0.1",
+			res:      true,
+		},
+		{
+			name:     "IPv4-mapped IPv6 No Match",
+			stringIP: "::ffff:11.0.0.1",
 			res:      false,
 		},
 		{
