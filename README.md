@@ -89,8 +89,9 @@ client can put any IP there to avoid a ban.
 Use `ipStrategy` to select an IP that one of your proxies appended. The
 options work like the
 [Traefik `ipStrategy`](https://doc.traefik.io/traefik/middlewares/http/ipallowlist/#ipstrategy).
-When `ipStrategy` is set and `requestHeaderName` is empty, the plugin reads
-the `X-Forwarded-For` header.
+When `requestHeaderName` is empty, and `depth` is positive or `excludedIPs`
+is not empty, the plugin reads the `X-Forwarded-For` header. The plugin reads
+all the lines of the header, from the first line to the last line.
 
 ```yml
 testData:

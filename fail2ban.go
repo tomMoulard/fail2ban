@@ -39,8 +39,9 @@ type SourceCriterion struct {
 	RequestHeaderName string `yaml:"requestHeaderName"`
 
 	// IPStrategy selects the client IP among the IPs of the header, as the
-	// Traefik ipStrategy does. When RequestHeaderName is empty, it reads the
-	// X-Forwarded-For header.
+	// Traefik ipStrategy does. When RequestHeaderName is empty, and Depth is
+	// positive or ExcludedIPs is not empty, it reads the X-Forwarded-For
+	// header.
 	IPStrategy IPStrategy `yaml:"ipStrategy"`
 }
 
