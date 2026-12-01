@@ -229,7 +229,7 @@ func New(ctx context.Context, next http.Handler, config *Config, _ string) (http
 		allowHandler,
 		uDeny.New(rules.URLRegexpBan, f2b, rules.Bantime, config.EnableBlockLogs, log),
 		uAllow.New(rules.URLRegexpAllow),
-		f2bHandler.New(f2b, config.EnableBlockLogs, log),
+		f2bHandler.New(f2b, rules.StatusCode == "", config.EnableBlockLogs, log),
 	)
 	c.WithLogger(log)
 

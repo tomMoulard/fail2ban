@@ -12,13 +12,17 @@ import (
 )
 
 type handler struct {
-	f2b             *fail2ban.Fail2Ban
-	enableBlockLogs bool
-	log             *logger.Logger
+	f2b               *fail2ban.Fail2Ban
+	countEveryRequest bool
+	enableBlockLogs   bool
+	log               *logger.Logger
 }
 
-func New(f2b *fail2ban.Fail2Ban, enableBlockLogs bool, log *logger.Logger) *handler {
-	return &handler{f2b: f2b, enableBlockLogs: enableBlockLogs, log: log}
+// New creates the fail2ban handler. If countEveryRequest is true, each
+// request counts toward maxretry. Use it when no statuscode is set: the status
+// handler then never runs, and nothing else counts the requests.
+func New(f2b *fail2ban.Fail2Ban, countEveryRequest, enableBlockLogs bool, log *logger.Logger) *handler {
+	return &handler{f2b: f2b, countEveryRequest: countEveryRequest, enableBlockLogs: enableBlockLogs, log: log}
 }
 
 // ServeHTTP iterates over every headers to match the ones specified in the
@@ -29,7 +33,7 @@ func (h *handler) ServeHTTP(rw http.ResponseWriter, req *http.Request) (*chain.S
 		return nil, errors.New("failed to get data from request context")
 	}
 
-	if !h.f2b.IsNotBanned(reqData.RemoteIP) {
+	if !h.allow(reqData.RemoteIP) {
 		if h.enableBlockLogs {
 			h.log.Debug("Plugin: FailToBan: IP blocked",
 				logger.WithIP(reqData.RemoteIP),
@@ -45,4 +49,14 @@ func (h *handler) ServeHTTP(rw http.ResponseWriter, req *http.Request) (*chain.S
 	}
 
 	return nil, nil
+}
+
+// allow reports whether the request from remoteIP can go on.
+func (h *handler) allow(remoteIP string) bool {
+	if h.countEveryRequest {
+		return h.f2b.ShouldAllow(remoteIP)
+	}
+
+	// The status handler counts the failed requests.
+	return h.f2b.IsNotBanned(remoteIP)
 }

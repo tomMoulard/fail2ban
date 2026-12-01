@@ -240,7 +240,8 @@ use 'smart' strings: "4h", "2m", "1s", ...
 enable the plugin).
  - `urlregexp`: a regexp list to block / allow requests with regexps on the url
  - `statuscode`: a comma separated list of status code (or range of status
-codes) to consider as a failed request.
+codes) to consider as a failed request. If it is empty, each request counts
+toward `maxretry`.
 
 #### URL Regexp
 Urlregexp are used to defined witch part of your website will be either
