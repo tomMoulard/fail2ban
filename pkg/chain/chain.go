@@ -31,19 +31,20 @@ type Chain interface {
 }
 
 type chain struct {
-	handlers          []ChainHandler
-	final             http.Handler
-	status            *http.Handler
-	requestHeaderName string
-	log               *logger.Logger
+	handlers []ChainHandler
+	final    http.Handler
+	status   *http.Handler
+	source   data.Source
+	log      *logger.Logger
 }
 
-// New creates a new chain.
-func New(final http.Handler, requestHeaderName string, handlers ...ChainHandler) Chain {
+// New creates a new chain. source tells the chain where to read the client
+// IP of each request.
+func New(final http.Handler, source data.Source, handlers ...ChainHandler) Chain {
 	return &chain{
-		handlers:          handlers,
-		final:             final,
-		requestHeaderName: requestHeaderName,
+		handlers: handlers,
+		final:    final,
+		source:   source,
 	}
 }
 
@@ -60,10 +61,10 @@ func (c *chain) WithLogger(log *logger.Logger) {
 
 // ServeHTTP chains the handlers together, and calls the final handler at the end.
 func (c *chain) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	newReq, err := data.ServeHTTP(w, r, c.requestHeaderName, c.log)
+	newReq, err := data.ServeHTTP(w, r, c.source, c.log)
 	if err != nil {
 		c.log.Error("Plugin: FailToBan: failed to extract IP, passing through",
-			logger.WithHeader(c.requestHeaderName),
+			logger.WithHeader(c.source.HeaderName),
 			logger.WithErr(err.Error()),
 		)
 		// Fail-open: on IP extraction failure we pass the original request through

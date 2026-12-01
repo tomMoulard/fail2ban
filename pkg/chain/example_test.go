@@ -32,7 +32,7 @@ func Example() {
 	// return an error.
 	// Create a new chain with a final h.
 	h := &Handler{}
-	c := chain.New(&PongHandler{}, "", h)
+	c := chain.New(&PongHandler{}, data.Source{}, h)
 
 	// Create a new request.
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "http://example.com", nil)

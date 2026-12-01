@@ -40,7 +40,7 @@ func TestDeny(t *testing.T) {
 
 			recorder := &httptest.ResponseRecorder{}
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.com/foo", nil)
-			req, err = data.ServeHTTP(recorder, req, "", nil)
+			req, err = data.ServeHTTP(recorder, req, data.Source{}, nil)
 			require.NoError(t, err)
 
 			got, err := d.ServeHTTP(recorder, req)

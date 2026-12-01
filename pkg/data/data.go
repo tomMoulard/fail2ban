@@ -21,13 +21,20 @@ type Data struct {
 	RemoteIP string
 }
 
+// Source tells ServeHTTP where to read the client IP.
+type Source struct {
+	// HeaderName is the request header that holds the client IP. When empty,
+	// r.RemoteAddr is used.
+	HeaderName string
+}
+
 // ServeHTTP sets data in the request context, to be extracted with GetData.
-// If requestHeaderName is non-empty, the IP is read from that request header
+// If src.HeaderName is non-empty, the IP is read from that request header
 // (e.g. "Cf-Connecting-Ip") instead of r.RemoteAddr.
 // If the header is configured but missing, it falls back to r.RemoteAddr and
 // writes a warning with log. A nil log writes with the default logger.
-func ServeHTTP(w http.ResponseWriter, r *http.Request, requestHeaderName string, log *logger.Logger) (*http.Request, error) {
-	remoteIP, err := extractRemoteIP(r, requestHeaderName, log)
+func ServeHTTP(w http.ResponseWriter, r *http.Request, src Source, log *logger.Logger) (*http.Request, error) {
+	remoteIP, err := extractRemoteIP(r, src.HeaderName, log)
 	if err != nil {
 		return nil, err
 	}

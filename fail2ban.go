@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/tomMoulard/fail2ban/pkg/chain"
+	"github.com/tomMoulard/fail2ban/pkg/data"
 	"github.com/tomMoulard/fail2ban/pkg/fail2ban"
 	f2bHandler "github.com/tomMoulard/fail2ban/pkg/fail2ban/handler"
 	"github.com/tomMoulard/fail2ban/pkg/ipchecking"
@@ -224,7 +225,7 @@ func New(ctx context.Context, next http.Handler, config *Config, _ string) (http
 
 	c := chain.New(
 		next,
-		config.SourceCriterion.RequestHeaderName,
+		data.Source{HeaderName: config.SourceCriterion.RequestHeaderName},
 		denyHandler,
 		allowHandler,
 		uDeny.New(rules.URLRegexpBan, f2b, rules.Bantime, config.EnableBlockLogs, log),
