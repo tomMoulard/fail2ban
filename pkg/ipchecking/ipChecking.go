@@ -124,16 +124,24 @@ func (netIPs NetIPs) Contains(ip string) bool {
 		return false
 	}
 
+	return netIPs.ContainsAddr(rip)
+}
+
+// ContainsAddr checks if addr is one of the IPs or in one of the networks.
+// An IPv4-mapped IPv6 address matches the IPv4 entries.
+func (netIPs NetIPs) ContainsAddr(addr netip.Addr) bool {
+	addr = addr.Unmap()
+
 	for _, netIP := range netIPs {
 		if netIP.Net == nil {
-			if netIP.Addr == rip {
+			if netIP.Addr == addr {
 				return true
 			}
 
 			continue
 		}
 
-		if netIP.Net.Contains(rip) {
+		if netIP.Net.Contains(addr) {
 			return true
 		}
 	}

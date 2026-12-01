@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 
 	"github.com/tomMoulard/fail2ban/pkg/ipchecking"
@@ -128,7 +129,8 @@ func (src Source) selectIP(values []string) (string, bool) {
 			}
 
 			// An invalid value is selected, so that the caller reports it.
-			if net.ParseIP(value) == nil || !src.excludedIPs.Contains(value) {
+			addr, err := netip.ParseAddr(value)
+			if err != nil || !src.excludedIPs.ContainsAddr(addr) {
 				return value, true
 			}
 		}

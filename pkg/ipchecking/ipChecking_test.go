@@ -2,6 +2,7 @@ package ipchecking_test
 
 import (
 	"fmt"
+	"net/netip"
 	"testing"
 
 	"github.com/tomMoulard/fail2ban/pkg/ipchecking"
@@ -491,6 +492,39 @@ func TestNetIPString(t *testing.T) {
 				if r == test.testedIP {
 					t.Errorf("String() = %q, want not %q", r, test.testedIP)
 				}
+			}
+		})
+	}
+}
+
+func TestNetIPsContainsAddr(t *testing.T) {
+	t.Parallel()
+
+	ips := helpParseNetIPs(t, []string{
+		"127.0.0.1",
+		"10.0.0.0/24",
+		"2001:db8::/32",
+	})
+
+	tests := []struct {
+		name string
+		addr netip.Addr
+		want bool
+	}{
+		{name: "single IP match", addr: netip.MustParseAddr("127.0.0.1"), want: true},
+		{name: "network match", addr: netip.MustParseAddr("10.0.0.42"), want: true},
+		{name: "IPv6 network match", addr: netip.MustParseAddr("2001:db8::1"), want: true},
+		{name: "IPv4-mapped IPv6 address matches the IPv4 network", addr: netip.MustParseAddr("::ffff:10.0.0.42"), want: true},
+		{name: "no match", addr: netip.MustParseAddr("10.0.1.1"), want: false},
+		{name: "zero address", addr: netip.Addr{}, want: false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := ips.ContainsAddr(test.addr); got != test.want {
+				t.Errorf("ContainsAddr(%s) = %v, want %v", test.addr, got, test.want)
 			}
 		})
 	}
