@@ -49,7 +49,7 @@ func ParseNetIP(ip string) (NetIP, error) {
 			return NetIP{}, fmt.Errorf("failed to parse %q: %s", ip, err.Error())
 		}
 
-		return NetIP{Addr: tempIP}, nil
+		return NetIP{Addr: tempIP.Unmap()}, nil
 	}
 
 	ipNet, err := netip.ParsePrefix(ip)
@@ -57,7 +57,35 @@ func ParseNetIP(ip string) (NetIP, error) {
 		return NetIP{}, fmt.Errorf("failed to parse CIDR %q: %w", ip, err)
 	}
 
+	ipNet = unmapPrefix(ipNet)
+
 	return NetIP{Net: &ipNet}, nil
+}
+
+// ipv4MappedBits is the length of the ::ffff:0:0/96 prefix that holds the
+// IPv4-mapped IPv6 addresses.
+const ipv4MappedBits = 96
+
+// unmapPrefix converts an IPv4-mapped IPv6 prefix (e.g. ::ffff:10.0.0.0/104)
+// to the IPv4 prefix it covers (e.g. 10.0.0.0/8). Other prefixes are returned
+// as is.
+func unmapPrefix(p netip.Prefix) netip.Prefix {
+	if !p.Addr().Is4In6() || p.Bits() < ipv4MappedBits {
+		return p
+	}
+
+	return netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-ipv4MappedBits).Masked()
+}
+
+// parseAddr parses an IP address, and converts an IPv4-mapped IPv6 address
+// (e.g. ::ffff:10.1.2.3) to its IPv4 form, so that it matches IPv4 entries.
+func parseAddr(ip string) (netip.Addr, error) {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("failed to parse IP: %w", err)
+	}
+
+	return addr.Unmap(), nil
 }
 
 // String convert IP struct to string.
@@ -71,7 +99,7 @@ func (ip NetIP) String() string {
 
 // Contains Check is the IP is the same or in the same subnet.
 func (ip NetIP) Contains(i string) bool {
-	rip, err := netip.ParseAddr(i)
+	rip, err := parseAddr(i)
 	if err != nil {
 		log.Printf("%s is not a valid IP or IP/Net: %s", i, err.Error())
 
@@ -89,7 +117,7 @@ type NetIPs []NetIP
 
 // Contains Check is the IP is the same or in the same subnet.
 func (netIPs NetIPs) Contains(ip string) bool {
-	rip, err := netip.ParseAddr(ip)
+	rip, err := parseAddr(ip)
 	if err != nil {
 		log.Printf("failed to parse %q: %s", ip, err.Error())
 
