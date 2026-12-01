@@ -319,3 +319,58 @@ func TestServeHTTP_IPStrategyExcludedIPs(t *testing.T) {
 		})
 	}
 }
+
+func TestServeHTTP_IPStrategyRepeatedHeaderLines(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name         string
+		depth        int
+		excludedIPs  []string
+		headerLines  []string
+		expectedData *Data
+	}{
+		{
+			name:         "depth reads the ip of the last header line",
+			depth:        1,
+			headerLines:  []string{"198.51.100.1", "203.0.113.99"},
+			expectedData: &Data{RemoteIP: "203.0.113.99"},
+		},
+		{
+			name:         "depth counts the ips across the header lines",
+			depth:        2,
+			headerLines:  []string{"198.51.100.1, 203.0.113.99", "10.0.0.1"},
+			expectedData: &Data{RemoteIP: "203.0.113.99"},
+		},
+		{
+			name:         "excludedIPs reads the ips of every header line",
+			excludedIPs:  []string{"10.0.0.0/8"},
+			headerLines:  []string{"198.51.100.1", "203.0.113.99, 10.0.0.1"},
+			expectedData: &Data{RemoteIP: "203.0.113.99"},
+		},
+		{
+			name:         "without ipStrategy the leftmost ip of the first line is used",
+			headerLines:  []string{"198.51.100.1, 10.0.0.2", "203.0.113.99"},
+			expectedData: &Data{RemoteIP: "198.51.100.1"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			src, err := NewSource("X-Forwarded-For", test.depth, test.excludedIPs)
+			require.NoError(t, err)
+
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.com/foo", nil)
+			for _, line := range test.headerLines {
+				req.Header.Add("X-Forwarded-For", line)
+			}
+
+			req, err = ServeHTTP(nil, req, src, nil)
+			require.NoError(t, err)
+
+			assert.Equal(t, test.expectedData, GetData(req))
+		})
+	}
+}

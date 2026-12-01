@@ -93,7 +93,9 @@ func extractRemoteIP(r *http.Request, src Source, log *logger.Logger) (string, e
 		return remoteAddrIP(r)
 	}
 
-	headerValue := r.Header.Get(src.HeaderName)
+	// A header can come in several field lines. They are one list of
+	// comma-separated values, in order (RFC 9110, section 5.3).
+	headerValue := strings.Join(r.Header.Values(src.HeaderName), ",")
 	if headerValue == "" {
 		return fallbackToRemoteAddr(r, log, src.HeaderName, "Plugin: FailToBan: header missing, falling back to RemoteAddr")
 	}
