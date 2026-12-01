@@ -569,6 +569,20 @@ func TestFail2Ban_SuccessiveRequests(t *testing.T) {
 			handlerStatus: []int{http.StatusNotFound, http.StatusOK, http.StatusNotFound, http.StatusNotFound, http.StatusOK, http.StatusOK, http.StatusOK, http.StatusOK},
 			expectStatus:  []int{http.StatusNotFound, http.StatusOK, http.StatusNotFound, http.StatusTooManyRequests, http.StatusTooManyRequests, http.StatusTooManyRequests, http.StatusTooManyRequests, http.StatusTooManyRequests},
 		},
+		{
+			// Without statuscode, every request counts toward maxretry (#250).
+			name: "rule enabled without statuscode, maxretry requests cause ban",
+			cfg: &Config{
+				Rules: rules.Rules{
+					Enabled:  true,
+					Bantime:  "300s",
+					Findtime: "300s",
+					Maxretry: 3,
+				},
+			},
+			handlerStatus: []int{http.StatusOK, http.StatusOK, http.StatusOK, http.StatusOK, http.StatusOK},
+			expectStatus:  []int{http.StatusOK, http.StatusOK, http.StatusTooManyRequests, http.StatusTooManyRequests, http.StatusTooManyRequests},
+		},
 	}
 
 	for _, test := range tests {
