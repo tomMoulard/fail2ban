@@ -15,6 +15,7 @@ lint:
 TEST_ARGS ?= -cover -race -tags DEBUG,TEST
 test:
 	go test ${TEST_ARGS} ./...
+	go test -modfile=go.yaegi.mod ${TEST_ARGS} ./internal/yaegi
 
 vendor:
 	go mod vendor -v
@@ -36,6 +37,7 @@ entr:
 .PHONY: tidy
 tidy:
 	go mod tidy
+	go mod tidy -modfile=go.yaegi.mod
 
 .PHONY: spell
 spell:
@@ -44,6 +46,7 @@ spell:
 .PHONY: mod
 mod: ## go mod tidy
 	go mod tidy
+	go mod tidy -modfile=go.yaegi.mod
 
 .PHONY: vulncheck
 vulncheck:

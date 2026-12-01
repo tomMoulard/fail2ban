@@ -2,9 +2,12 @@ module github.com/tomMoulard/fail2ban
 
 go 1.27.1
 
+// The Traefik Plugin Catalog rejects a plugin that depends on Yaegi (#331).
+// The Yaegi test has its own module file: go.yaegi.mod.
+ignore ./internal/yaegi
+
 require (
 	github.com/stretchr/testify v1.12.1
-	github.com/traefik/yaegi v0.16.3
 	golang.org/x/net v0.63.0
 )
 
