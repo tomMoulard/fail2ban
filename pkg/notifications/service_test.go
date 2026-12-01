@@ -16,27 +16,29 @@ func TestNewService(t *testing.T) {
 		name           string
 		cfg            Config
 		expectNil      bool
+		expectErr      bool
 		expectNotifier int
-		setupMock      func(*mockNotifier)
+		expectTypes    map[EventType]bool
 	}{
 		{
 			name: "all disabled",
 			cfg: Config{
-				Types: []string{"ban", "unban"},
+				AllowedTypes: []string{"ban", "unban"},
 			},
 			expectNil: true,
 		},
 		{
-			name: "no types",
+			name: "no types notifies bans and unbans",
 			cfg: Config{
 				Telegram: TelegramConfig{Enabled: true},
 			},
-			expectNil: true,
+			expectNotifier: 1,
+			expectTypes:    map[EventType]bool{EventTypeBan: true, EventTypeUnban: true},
 		},
 		{
 			name: "telegram enabled",
 			cfg: Config{
-				Types: []string{"ban", "unban"},
+				AllowedTypes: []string{"ban"},
 				Telegram: TelegramConfig{
 					Enabled:  true,
 					BotToken: "test-token",
@@ -44,11 +46,12 @@ func TestNewService(t *testing.T) {
 				},
 			},
 			expectNotifier: 1,
+			expectTypes:    map[EventType]bool{EventTypeBan: true},
 		},
 		{
 			name: "all enabled",
 			cfg: Config{
-				Types: []string{"ban", "unban"},
+				AllowedTypes: []string{"ban", "unban"},
 				Telegram: TelegramConfig{
 					Enabled:  true,
 					BotToken: "test-token",
@@ -73,33 +76,29 @@ func TestNewService(t *testing.T) {
 				},
 			},
 			expectNotifier: 4,
-		},
-		{
-			name: "partial notifier failure",
-			cfg: Config{
-				Types:    []string{"ban"},
-				Telegram: TelegramConfig{Enabled: true},
-				Discord:  DiscordConfig{Enabled: true},
-			},
-			expectNotifier: 2,
-		},
-		{
-			name: "concurrent notifications",
-			cfg: Config{
-				Types:    []string{"ban", "unban"},
-				Telegram: TelegramConfig{Enabled: true},
-				Discord:  DiscordConfig{Enabled: true},
-				Email:    EmailConfig{Enabled: true},
-			},
-			expectNotifier: 3,
+			expectTypes:    map[EventType]bool{EventTypeBan: true, EventTypeUnban: true},
 		},
 		{
 			name: "invalid event type",
 			cfg: Config{
-				Types:    []string{"invalid"},
-				Telegram: TelegramConfig{Enabled: true},
+				AllowedTypes: []string{"invalid"},
+				Telegram:     TelegramConfig{Enabled: true},
 			},
-			expectNotifier: 1,
+			expectErr: true,
+		},
+		{
+			name: "webhook without url",
+			cfg: Config{
+				Webhook: WebhookConfig{Enabled: true},
+			},
+			expectErr: true,
+		},
+		{
+			name: "discord without webhook url",
+			cfg: Config{
+				Discord: DiscordConfig{Enabled: true},
+			},
+			expectErr: true,
 		},
 	}
 
@@ -107,7 +106,15 @@ func TestNewService(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			svc := NewService(test.cfg)
+			svc, err := NewService(test.cfg)
+			if test.expectErr {
+				require.Error(t, err)
+
+				return
+			}
+
+			require.NoError(t, err)
+
 			if test.expectNil {
 				assert.Nil(t, svc)
 
@@ -116,7 +123,16 @@ func TestNewService(t *testing.T) {
 
 			require.NotNil(t, svc)
 			assert.Len(t, svc.notifiers, test.expectNotifier)
+			assert.Equal(t, test.expectTypes, svc.allowedTypes)
 		})
+	}
+}
+
+func newTestService(allowedTypes map[EventType]bool, n notifier) *Service {
+	return &Service{
+		allowedTypes: allowedTypes,
+		notifiers:    []notifier{n},
+		ch:           make(chan Event, 10),
 	}
 }
 
@@ -125,32 +141,20 @@ func TestServiceNotify(t *testing.T) {
 
 	tests := []struct {
 		name         string
-		allowedTypes []string
+		allowedTypes map[EventType]bool
 		event        Event
 		shouldNotify bool
 	}{
 		{
 			name:         "allowed type",
-			allowedTypes: []string{"ban", "unban"},
-			event: Event{
-				Type:      EventTypeBan,
-				IP:        "192.0.2.1",
-				Message:   "test ban",
-				Timestamp: time.Now(),
-				Duration:  time.Hour,
-			},
+			allowedTypes: map[EventType]bool{EventTypeBan: true, EventTypeUnban: true},
+			event:        BanEvent("192.0.2.1", "test ban", time.Hour),
 			shouldNotify: true,
 		},
 		{
 			name:         "disallowed type",
-			allowedTypes: []string{"unban"},
-			event: Event{
-				Type:      EventTypeBan,
-				IP:        "192.0.2.1",
-				Message:   "test ban",
-				Timestamp: time.Now(),
-				Duration:  time.Hour,
-			},
+			allowedTypes: map[EventType]bool{EventTypeUnban: true},
+			event:        BanEvent("192.0.2.1", "test ban", time.Hour),
 			shouldNotify: false,
 		},
 	}
@@ -159,44 +163,107 @@ func TestServiceNotify(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			done := make(chan struct{})
-			notified := false
-			n := &mockNotifier{
-				fn: func(event Event) error {
-					notified = true
-					done <- struct{}{}
+			events := make(chan Event, 1)
+			svc := newTestService(test.allowedTypes, &mockNotifier{fn: func(event Event) error {
+				events <- event
 
-					return nil
-				},
-			}
+				return nil
+			}})
 
-			svc := &Service{
-				allowedTypes: test.allowedTypes,
-				notifiers:    []notifier{n},
-				ch:           make(chan Event, 1),
-			}
 			go svc.Run(t.Context())
+
 			svc.Notify(test.event)
 
-			if test.shouldNotify {
-				// Only wait for notification if we expect one
-				select {
-				case <-done:
-				case <-time.After(time.Second):
-					t.Fatal("notification timed out")
-				}
-			} else {
-				// Give a small window for unexpected notifications
-				select {
-				case <-done:
-					t.Error("received unexpected notification")
-				case <-time.After(10 * time.Millisecond):
-				}
+			select {
+			case event := <-events:
+				assert.True(t, test.shouldNotify, "received unexpected notification")
+				assert.Equal(t, test.event, event)
+			case <-time.After(100 * time.Millisecond):
+				assert.False(t, test.shouldNotify, "notification timed out")
 			}
-
-			assert.Equal(t, test.shouldNotify, notified)
 		})
 	}
+}
+
+func TestServiceNotifyDoesNotBlockWhenFull(t *testing.T) {
+	t.Parallel()
+
+	svc := &Service{
+		allowedTypes: map[EventType]bool{EventTypeBan: true},
+		ch:           make(chan Event, 1),
+	}
+
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		// Run is not started: the second event does not fit in the queue.
+		svc.Notify(BanEvent("192.0.2.1", "", time.Hour))
+		svc.Notify(BanEvent("192.0.2.2", "", time.Hour))
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Notify blocked on a full queue")
+	}
+
+	assert.Len(t, svc.ch, 1)
+}
+
+// TestServiceBanSendsUnbanAfterReload checks that the unban still goes out
+// when Traefik cancels the context of the middleware before the bantime ends.
+func TestServiceBanSendsUnbanAfterReload(t *testing.T) {
+	t.Parallel()
+
+	events := make(chan Event, 2)
+	svc := newTestService(map[EventType]bool{EventTypeBan: true, EventTypeUnban: true}, &mockNotifier{fn: func(event Event) error {
+		events <- event
+
+		return nil
+	}})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+
+	go func() {
+		defer close(stopped)
+
+		svc.Run(ctx)
+	}()
+
+	svc.Ban("192.0.2.1", "test", 100*time.Millisecond)
+
+	ban := <-events
+	assert.Equal(t, EventTypeBan, ban.Type)
+	assert.Equal(t, 100*time.Millisecond, ban.Duration)
+
+	cancel()
+
+	select {
+	case unban := <-events:
+		assert.Equal(t, EventTypeUnban, unban.Type)
+		assert.Equal(t, "192.0.2.1", unban.IP)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the unban was not sent after the reload")
+	}
+
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return after the last unban")
+	}
+}
+
+func TestServiceBanWithoutUnban(t *testing.T) {
+	t.Parallel()
+
+	svc := newTestService(map[EventType]bool{EventTypeBan: true}, &mockNotifier{fn: func(Event) error { return nil }})
+
+	svc.Ban("192.0.2.1", "test", time.Hour)
+
+	assert.Zero(t, svc.pending.Load(), "no unban is scheduled when unban is not allowed")
 }
 
 type mockNotifier struct {

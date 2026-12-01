@@ -328,138 +328,106 @@ B          |--x---------->
 
 ## Notifications
 
-The fail2ban middleware supports sending notifications through multiple channels when ban/unban events occur. The following notification channels are supported:
-
-- Telegram
-- Discord Webhooks  
-- Email (SMTP)
-- Custom Webhooks
-
-### Channel-Specific Features
-
-#### Telegram
-- Supports HTML formatting
-- Full template customization
-- Supports all template variables
-
-#### Discord
-- Uses embedded message format
-- Customizable webhook username and avatar
-- Configurable title
-- Fields: IP Address, Ban Duration
-- Red color for ban events, green for unban events
-- Timestamp display
-
-#### Email
-- HTML email format
-- Customizable subject line
-- Supports all template variables
-- Maintains persistent SMTP connection
-- TLS support
-
-#### Custom Webhooks
-- Configurable HTTP method
-- Custom headers support
-- Full template customization
-- JSON payload format
-
-### Template Variables
-
-The following variables are available for template customization (except Discord):
-
-- `{{.IP}}` - The IP address that triggered the event
-- `{{.Message}}` - Event message/reason
-- `{{.Timestamp}}` - Event timestamp (format: "2006-01-02 15:04:05")
-- `{{.Duration}}` - Ban duration (only available for ban events)
-
-### Default Templates
-
-If no custom templates are provided, these defaults will be used:
-
-
-### Configuration
-
-Notifications can be configured in the middleware config:
+The plugin can send a notification when it bans an IP, and another one when
+the ban ends. A notification goes to Telegram, Discord, an email address, or
+any HTTP endpoint (a webhook). You can enable several channels at once.
 
 ```yml
 testData:
+  rules:
+    bantime: "3h"
+    findtime: "10m"
+    maxretry: 4
   notifications:
-    # List of event types to notify on (ban, unban)
     allowedTypes: ["ban", "unban"]
-    
-    # Telegram configuration
-    telegram:
-      enabled: true
-      botToken: "your-bot-token" 
-      chatId: "your-chat-id"
-      templates:
-        ban: "🚫 IP Ban Alert\nIP: {{.IP}}\nReason: {{.Message}}"
-        unban: "✅ IP Unban Alert\nIP: {{.IP}}"
-
-    # Discord webhook configuration  
-    discord:
-      enabled: true
-      webhookUrl: "your-webhook-url"
-      title: "🚫 IP Ban Details"
-      username: "Fail2Ban Bot"
-      avatarUrl: "https://example.com/avatar.png"
-
-    # Email configuration
-    email:
-      enabled: true
-      server: "smtp.example.com"
-      port: 587
-      username: "user@example.com" 
-      password: "password"
-      from: "from@example.com"
-      to: "to@example.com"
-      templates:
-        ban: "{{.IP}} banned for {{.Duration}}"
-        unban: "{{.IP}} unbanned"
-
-    # Custom webhook configuration
     webhook:
       enabled: true
-      url: "https://example.com/webhook"
+      url: "https://example.com/fail2ban"
       method: "POST"
       headers:
-        Authorization: "Bearer token"
+        Authorization: "Bearer my-token"
       templates:
-        ban: "IP {{.IP}} has been banned"
-        unban: "IP {{.IP}} has been unbanned"
+        ban: '{"action": "ban", "ip": "{{.IP}}", "duration": "{{.Duration}}"}'
+        unban: '{"action": "unban", "ip": "{{.IP}}"}'
 ```
+
+| Field | Default | Description |
+|---|---|---|
+| `allowedTypes` | `["ban", "unban"]` | The events to send. The values are `ban` and `unban`. |
+| `webhook.enabled` | `false` | Send each event to `webhook.url`. |
+| `webhook.url` | | The URL that gets the request. It is required. |
+| `webhook.method` | `POST` | The HTTP method of the request. |
+| `webhook.headers` | | The headers of the request. The default `Content-Type` is `application/json`. |
+| `webhook.templates.ban` | See [Templates](#templates) | The body of the request for a ban. |
+| `webhook.templates.unban` | See [Templates](#templates) | The body of the request for an unban. |
+| `telegram.enabled` | `false` | Send each event to a Telegram chat. |
+| `telegram.botToken` | | The token of the Telegram bot. |
+| `telegram.chatId` | | The chat that gets the message. |
+| `telegram.baseUrl` | `https://api.telegram.org` | The Telegram API URL. |
+| `telegram.templates` | See [Templates](#templates) | The text of the message, in Telegram HTML. |
+| `discord.enabled` | `false` | Send each event to a Discord webhook. |
+| `discord.webhookUrl` | | The Discord webhook URL. It is required. |
+| `discord.username` | | The name of the sender in Discord. |
+| `discord.avatarUrl` | | The avatar of the sender in Discord. |
+| `discord.title` | | The title of the message. |
+| `email.enabled` | `false` | Send each event by email, with SMTP and STARTTLS. |
+| `email.server` | | The SMTP server, without the port. |
+| `email.port` | | The SMTP port, for example `587`. |
+| `email.username` | | The SMTP user. |
+| `email.password` | | The SMTP password. |
+| `email.from` | | The sender address. |
+| `email.to` | | The recipient address. |
+| `email.subject` | | The subject, after `Fail2Ban Alert: `. |
+| `email.templates` | See [Templates](#templates) | The body of the email, in HTML. |
+
+How the plugin sends the notifications:
+
+- The middleware that bans the IP sends the ban notification. If several
+  middlewares share a [jail](#jail), the other middlewares do not send a
+  notification for this ban.
+- The unban notification goes out when the `bantime` of the middleware ends.
+- The plugin sends the notifications in the background, one at a time. A
+  request has a timeout of 10 seconds. If a request fails, the plugin logs
+  the error and does not send it again.
+- If Traefik reloads its configuration, the plugin still sends the unban
+  notifications of the earlier bans.
+- If Traefik restarts, the plugin does not send the unban notifications of
+  the bans that started before the restart. The bans that the plugin reads
+  from a jail file do not send a notification.
 
 ### Templates
 
-Each notification channel supports customizable message templates using Go template syntax. The following variables are available:
+A template is a [Go template](https://pkg.go.dev/text/template). It can use
+these fields:
 
-- `{{.IP}}` - The IP address that triggered the event
-- `{{.Message}}` - Event message/reason
-- `{{.Timestamp}}` - Event timestamp
-- `{{.Duration}}` - Ban duration (only available for ban events)
+| Field | Description |
+|---|---|
+| `{{.Type}}` | The event type: `ban` or `unban`. |
+| `{{.IP}}` | The IP address. |
+| `{{.Message}}` | The reason for the event, for example `4 requests in 10m0s, maxretry is 4`. |
+| `{{.Timestamp}}` | The time of the event. For example, `{{.Timestamp.Format "2006-01-02 15:04:05"}}`. |
+| `{{.Duration}}` | The `bantime`, for a ban event. |
 
-If no custom templates are provided, default templates will be used for each event type:
+If a template is empty or does not parse, the plugin uses the default
+template:
 
-```yml
-# Default Ban Template
+```text
+# ban
 🚫 IP Ban Alert
 IP: {{.IP}}
 Reason: {{.Message}}
 Time: {{.Timestamp.Format "2006-01-02 15:04:05"}}
 Duration: {{.Duration}}
 
-# Default Unban Template
+# unban
 ✅ IP Unban Alert
 IP: {{.IP}}
 Reason: {{.Message}}
 Time: {{.Timestamp.Format "2006-01-02 15:04:05"}}
-
-# Default Notice Template
-ℹ️ Notice
-IP: {{.IP}}
-Message: {{.Message}}
-Time: {{.Timestamp.Format "2006-01-02 15:04:05"}}
 ```
+
+Discord does not use templates. Its message shows the IP address and, for a
+ban, the ban duration.
 
 ## How to dev
 

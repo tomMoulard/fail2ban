@@ -78,6 +78,10 @@ linters:
         path: fail2ban.go
         text: 'G304: Potential file inclusion via variable'
       - linters:
+          - tagliatelle
+        path: pkg/notifications/discord.go
+        text: avatar_url # The Discord API names this field avatar_url.
+      - linters:
           - forbidigo
         text: use of `fmt.Printf` forbidden # FIXME: add revert this change ASAP
       - linters:

@@ -749,3 +749,73 @@ func TestFail2Ban_JailConfigErrors(t *testing.T) {
 		})
 	}
 }
+
+// TestNotificationsWebhook checks that the webhook gets a request when the
+// middleware bans an IP, and another one when the bantime ends (#174, #238).
+func TestNotificationsWebhook(t *testing.T) {
+	t.Parallel()
+
+	bodies := make(chan string, 10)
+	webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+
+		bodies <- r.Method + " " + string(body)
+
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	t.Cleanup(webhook.Close)
+
+	cfg := CreateConfig()
+	cfg.Rules.Bantime = "100ms"
+	cfg.Rules.Maxretry = 2
+	cfg.Rules.StatusCode = "401"
+	cfg.Notifications.AllowedTypes = []string{"ban", "unban"}
+	cfg.Notifications.Webhook.Enabled = true
+	cfg.Notifications.Webhook.URL = webhook.URL
+	cfg.Notifications.Webhook.Method = http.MethodPut
+	cfg.Notifications.Webhook.Templates.Ban = "{{.Type}} {{.IP}} {{.Duration}}"
+	cfg.Notifications.Webhook.Templates.Unban = "{{.Type}} {{.IP}}"
+
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+
+	handler, err := New(t.Context(), next, cfg, "fail2ban_test")
+	require.NoError(t, err)
+
+	serve := func() int {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+		req.RemoteAddr = "192.0.2.7:1234"
+		rw := httptest.NewRecorder()
+		handler.ServeHTTP(rw, req)
+
+		return rw.Code
+	}
+
+	assert.Equal(t, http.StatusUnauthorized, serve())
+	assert.Equal(t, http.StatusTooManyRequests, serve(), "maxretry reached")
+	assert.Equal(t, http.StatusTooManyRequests, serve(), "still banned")
+
+	receive := func() string {
+		t.Helper()
+
+		select {
+		case body := <-bodies:
+			return body
+		case <-time.After(5 * time.Second):
+			t.Fatal("the webhook got no request")
+
+			return ""
+		}
+	}
+
+	assert.Equal(t, "PUT ban 192.0.2.7 100ms", receive())
+	assert.Equal(t, "PUT unban 192.0.2.7", receive())
+
+	select {
+	case body := <-bodies:
+		t.Fatalf("unexpected webhook request: %q", body)
+	case <-time.After(200 * time.Millisecond):
+	}
+}

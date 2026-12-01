@@ -103,6 +103,7 @@ func TestEmailNotifier(t *testing.T) {
 
 				// Send multiple emails concurrently
 				errCh := make(chan error, 3)
+
 				for range 3 {
 					go func() {
 						errCh <- n.Send(ctx, Event{

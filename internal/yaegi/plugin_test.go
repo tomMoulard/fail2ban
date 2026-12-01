@@ -4,6 +4,7 @@ package yaegi_test
 
 import (
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -152,6 +153,80 @@ func TestPluginJailInYaegi(t *testing.T) {
 		require.NoError(c, err)
 		assert.True(c, strings.HasPrefix(string(content), "10.0.0.1,"))
 	}, 5*time.Second, 10*time.Millisecond, "the ban is written to the jail file")
+}
+
+// TestPluginNotificationsInYaegi checks that the webhook notifications work
+// when Yaegi runs the plugin: one request for the ban, one for the unban.
+func TestPluginNotificationsInYaegi(t *testing.T) {
+	t.Parallel()
+
+	bodies := make(chan string, 10)
+	webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+
+		bodies <- string(body)
+	}))
+	t.Cleanup(webhook.Close)
+
+	goPath := t.TempDir()
+	copyPluginSource(t, filepath.Join("..", ".."), filepath.Join(goPath, "src", pluginImport))
+
+	i := interp.New(interp.Options{GoPath: goPath, Env: os.Environ()})
+	require.NoError(t, i.Use(stdlib.Symbols))
+
+	_, err := i.Eval(`import "` + pluginImport + `"`)
+	require.NoError(t, err)
+
+	fnCreateConfig, err := i.Eval("fail2ban.CreateConfig")
+	require.NoError(t, err)
+
+	fnNew, err := i.Eval("fail2ban.New")
+	require.NoError(t, err)
+
+	// Fill the configuration with reflection, as Traefik does.
+	cfg := fnCreateConfig.Call(nil)[0]
+	rules := cfg.Elem().FieldByName("Rules")
+	rules.FieldByName("Maxretry").SetInt(2)
+	rules.FieldByName("Bantime").SetString("100ms")
+	rules.FieldByName("StatusCode").SetString("401")
+
+	wh := cfg.Elem().FieldByName("Notifications").FieldByName("Webhook")
+	wh.FieldByName("Enabled").SetBool(true)
+	wh.FieldByName("URL").SetString(webhook.URL)
+	wh.FieldByName("Templates").FieldByName("Ban").SetString("ban {{.IP}}")
+	wh.FieldByName("Templates").FieldByName("Unban").SetString("unban {{.IP}}")
+
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+
+	results := fnNew.Call([]reflect.Value{
+		reflect.ValueOf(t.Context()),
+		reflect.ValueOf(next),
+		cfg,
+		reflect.ValueOf("fail2ban"),
+	})
+	require.Len(t, results, 2)
+	require.Nil(t, results[1].Interface())
+
+	handler, ok := reflect.TypeAssert[http.Handler](results[0])
+	require.True(t, ok)
+
+	for range 2 {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+		req.RemoteAddr = "10.0.0.1:1234"
+		handler.ServeHTTP(httptest.NewRecorder(), req)
+	}
+
+	for _, want := range []string{"ban 10.0.0.1", "unban 10.0.0.1"} {
+		select {
+		case body := <-bodies:
+			assert.Equal(t, want, body)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the webhook did not get %q", want)
+		}
+	}
 }
 
 // copyPluginSource copies the Go files that Traefik loads (no test files) to a

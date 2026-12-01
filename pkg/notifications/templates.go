@@ -3,8 +3,9 @@ package notifications
 import (
 	"bytes"
 	"fmt"
-	"log"
 	"text/template"
+
+	"github.com/tomMoulard/fail2ban/pkg/logger"
 )
 
 const (
@@ -49,33 +50,31 @@ func NewTemplateHandler(cfg TemplateConfig) *TemplateHandler {
 
 func makeTmplOrDefault(tp EventType, tmpl string) *template.Template {
 	if tmpl == "" {
-		log.Printf("no template provided for %s, using default", tp)
 		tmpl = defaultTemplatesMapping[tp]
 	}
 
 	t, err := template.New(string(tp)).Parse(tmpl)
-	if err != nil {
-		log.Printf("failed to parse %s template: %v, falling back to default template", tp, err)
-
-		t, err = template.New(string(tp)).Parse(defaultTemplatesMapping[tp])
-		if err != nil {
-			log.Printf("failed to parse default template for %s: %v", tp, err)
-
-			return nil
-		}
+	if err == nil {
+		return t
 	}
 
-	return t
+	logger.Error("Plugin: FailToBan: failed to parse the notification template, the default template is used",
+		logger.WithReason(string(tp)), logger.WithErr(err.Error()))
+
+	// The default templates are constants that parse.
+	return template.Must(template.New(string(tp)).Parse(defaultTemplatesMapping[tp]))
 }
 
 func (th *TemplateHandler) RenderTemplate(event Event) (string, error) {
 	tmpl, ok := th.templates[event.Type]
-	if !ok {
+	if !ok || tmpl == nil {
 		return "", fmt.Errorf("no template found for %s", event.Type)
 	}
 
 	var buf bytes.Buffer
-	if err := tmpl.Execute(&buf, event); err != nil {
+
+	err := tmpl.Execute(&buf, event)
+	if err != nil {
 		return "", fmt.Errorf("failed to execute template: %w", err)
 	}
 

@@ -2,6 +2,7 @@
 package fail2ban
 
 import (
+	"fmt"
 	"sync"
 	"time"
 
@@ -54,12 +55,17 @@ func (j *Jail) Apply(remoteIP string, bannedAt time.Time) bool {
 	return true
 }
 
+// BanNotifier receives each ban that a Fail2Ban decides. Fail2Ban calls it
+// with MuIP held, so it must return fast and must not take MuIP.
+type BanNotifier func(remoteIP, reason string, bantime time.Duration)
+
 // Fail2Ban is a fail2ban implementation.
 type Fail2Ban struct {
 	*Jail
 
-	rules     rules.RulesTransformed
-	allowList ipchecking.NetIPs
+	rules       rules.RulesTransformed
+	allowList   ipchecking.NetIPs
+	banNotifier BanNotifier
 }
 
 // New creates a new Fail2Ban with its own Jail.
@@ -75,6 +81,13 @@ func NewWithJail(rules rules.RulesTransformed, allowList ipchecking.NetIPs, jail
 		rules:     rules,
 		allowList: allowList,
 	}
+}
+
+// SetBanNotifier sets the function that receives the bans of this Fail2Ban.
+// A ban that another Fail2Ban of a shared jail decides does not call it.
+// Call it before the first request.
+func (u *Fail2Ban) SetBanNotifier(n BanNotifier) {
+	u.banNotifier = n
 }
 
 // ShouldAllow check if the request should be allowed.
@@ -127,6 +140,12 @@ func (u *Fail2Ban) ShouldAllow(remoteIP string) bool {
 				Denied: true,
 			}
 			u.NotifyBan(remoteIP, now)
+
+			if u.banNotifier != nil {
+				u.banNotifier(remoteIP,
+					fmt.Sprintf("%d requests in %s, maxretry is %d", ip.Count+1, u.rules.Findtime, u.rules.MaxRetry),
+					u.rules.Bantime)
+			}
 
 			return false
 		}

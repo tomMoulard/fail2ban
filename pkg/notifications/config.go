@@ -1,11 +1,11 @@
 package notifications
 
 type Config struct {
-	Types    []string       `yaml:"allowedTypes"`
-	Telegram TelegramConfig `yaml:"telegram"`
-	Webhook  WebhookConfig  `yaml:"webhook"`
-	Discord  DiscordConfig  `yaml:"discord"`
-	Email    EmailConfig    `yaml:"email"`
+	AllowedTypes []string       `yaml:"allowedTypes"`
+	Telegram     TelegramConfig `yaml:"telegram"`
+	Webhook      WebhookConfig  `yaml:"webhook"`
+	Discord      DiscordConfig  `yaml:"discord"`
+	Email        EmailConfig    `yaml:"email"`
 }
 
 type TemplateConfig struct {

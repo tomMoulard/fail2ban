@@ -16,6 +16,10 @@ type WebhookNotifier struct {
 }
 
 func NewWebhookNotifier(cfg WebhookConfig, templates *TemplateHandler, httpCli *http.Client) *WebhookNotifier {
+	if cfg.Method == "" {
+		cfg.Method = http.MethodPost
+	}
+
 	return &WebhookNotifier{
 		url:       cfg.URL,
 		method:    cfg.Method,
@@ -50,7 +54,7 @@ func (w *WebhookNotifier) Send(ctx context.Context, event Event) error {
 
 	defer func() { _ = resp.Body.Close() }()
 
-	if resp.StatusCode/100 != 2 {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return fmt.Errorf("webhook request failed with status: %d", resp.StatusCode)
 	}
 

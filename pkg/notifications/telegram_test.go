@@ -37,6 +37,7 @@ func TestTelegramNotifier(t *testing.T) {
 				w.WriteHeader(test.serverResponse)
 			}))
 			defer server.Close()
+
 			n := NewTelegramNotifier(TelegramConfig{
 				BotToken: "test-token",
 				ChatID:   "test-chat",

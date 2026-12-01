@@ -16,6 +16,7 @@ import (
 	lAllow "github.com/tomMoulard/fail2ban/pkg/list/allow"
 	lDeny "github.com/tomMoulard/fail2ban/pkg/list/deny"
 	"github.com/tomMoulard/fail2ban/pkg/logger"
+	"github.com/tomMoulard/fail2ban/pkg/notifications"
 	"github.com/tomMoulard/fail2ban/pkg/response/status"
 	"github.com/tomMoulard/fail2ban/pkg/rules"
 	uAllow "github.com/tomMoulard/fail2ban/pkg/url/allow"
@@ -59,12 +60,13 @@ type JailConfig struct {
 
 // Config struct.
 type Config struct {
-	Denylist        List            `yaml:"denylist"`
-	Allowlist       List            `yaml:"allowlist"`
-	Rules           rules.Rules     `yaml:"port"`
-	SourceCriterion SourceCriterion `yaml:"sourceCriterion"`
-	EnableBlockLogs bool            `yaml:"enableBlockLogs"`
-	Jail            []JailConfig    `yaml:"jail"`
+	Denylist        List                 `yaml:"denylist"`
+	Allowlist       List                 `yaml:"allowlist"`
+	Rules           rules.Rules          `yaml:"port"`
+	SourceCriterion SourceCriterion      `yaml:"sourceCriterion"`
+	EnableBlockLogs bool                 `yaml:"enableBlockLogs"`
+	Jail            []JailConfig         `yaml:"jail"`
+	Notifications   notifications.Config `yaml:"notifications"`
 
 	// deprecated
 	Blacklist List `yaml:"blacklist"`
@@ -130,7 +132,7 @@ func ImportIP(list List) ([]string, error) {
 
 // New instantiates and returns the required components used to handle a HTTP
 // request.
-func New(_ context.Context, next http.Handler, config *Config, _ string) (http.Handler, error) {
+func New(ctx context.Context, next http.Handler, config *Config, _ string) (http.Handler, error) {
 	if !config.Rules.Enabled {
 		logger.Info("Plugin: FailToBan is disabled")
 
@@ -192,6 +194,17 @@ func New(_ context.Context, next http.Handler, config *Config, _ string) (http.H
 	f2b, err := newFail2Ban(config.Jail, rules, allowNetIPs)
 	if err != nil {
 		return nil, err
+	}
+
+	notifier, err := notifications.NewService(config.Notifications)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create the notifications: %w", err)
+	}
+
+	if notifier != nil {
+		go notifier.Run(ctx)
+
+		f2b.SetBanNotifier(notifier.Ban)
 	}
 
 	c := chain.New(

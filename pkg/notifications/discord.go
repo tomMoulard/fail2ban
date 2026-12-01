@@ -11,7 +11,7 @@ import (
 
 type DiscordWebhookPayload struct {
 	Username  string         `json:"username"`
-	AvatarURL string         `json:"avatarUrl"`
+	AvatarURL string         `json:"avatar_url"`
 	Content   string         `json:"content"`
 	Embeds    []DiscordEmbed `json:"embeds"`
 }
@@ -60,6 +60,11 @@ func (d *DiscordNotifier) Send(ctx context.Context, event Event) error {
 		color = 16777215
 	}
 
+	fields := []DiscordField{{Name: "IP Address", Value: event.IP, Inline: true}}
+	if event.Type == EventTypeBan {
+		fields = append(fields, DiscordField{Name: "Ban Duration", Value: event.Duration.String(), Inline: true})
+	}
+
 	payload := DiscordWebhookPayload{
 		Username:  d.username,
 		AvatarURL: d.avatarURL,
@@ -68,19 +73,8 @@ func (d *DiscordNotifier) Send(ctx context.Context, event Event) error {
 				Title:       d.title,
 				Description: event.Message,
 				Color:       color,
-				Fields: []DiscordField{
-					{
-						Name:   "IP Address",
-						Value:  event.IP,
-						Inline: true,
-					},
-					{
-						Name:   "Ban Duration",
-						Value:  event.Duration.String(),
-						Inline: true,
-					},
-				},
-				Timestamp: event.Timestamp.Format(time.RFC3339),
+				Fields:      fields,
+				Timestamp:   event.Timestamp.Format(time.RFC3339),
 			},
 		},
 	}
@@ -104,7 +98,7 @@ func (d *DiscordNotifier) Send(ctx context.Context, event Event) error {
 
 	defer func() { _ = resp.Body.Close() }()
 
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return fmt.Errorf("discord webhook returned status: %d", resp.StatusCode)
 	}
 
