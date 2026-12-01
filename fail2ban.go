@@ -3,17 +3,16 @@ package fail2ban
 
 import (
 	"context"
-	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"os"
 	"strings"
-	"sync"
 
 	"github.com/tomMoulard/fail2ban/pkg/chain"
 	"github.com/tomMoulard/fail2ban/pkg/fail2ban"
 	f2bHandler "github.com/tomMoulard/fail2ban/pkg/fail2ban/handler"
 	"github.com/tomMoulard/fail2ban/pkg/ipchecking"
+	"github.com/tomMoulard/fail2ban/pkg/jail"
 	lAllow "github.com/tomMoulard/fail2ban/pkg/list/allow"
 	lDeny "github.com/tomMoulard/fail2ban/pkg/list/deny"
 	"github.com/tomMoulard/fail2ban/pkg/logger"
@@ -22,39 +21,6 @@ import (
 	uAllow "github.com/tomMoulard/fail2ban/pkg/url/allow"
 	uDeny "github.com/tomMoulard/fail2ban/pkg/url/deny"
 )
-
-var (
-	globalJails = make(map[string]*fail2ban.Fail2Ban)
-	globalMu    sync.Mutex
-)
-
-func getOrCreateSharedJail(name string, config *Config, rules rules.RulesTransformed, allowNetIPs ipchecking.NetIPs) *fail2ban.Fail2Ban {
-	jailKey := fmt.Sprintf("%s-%x", name, sha256.Sum256([]byte(fmt.Sprintf("%v", config))))
-
-	globalMu.Lock()
-	defer globalMu.Unlock()
-
-	if f2b, exists := globalJails[jailKey]; exists {
-		logger.Info("Plugin: FailToBan using existing shared jail for middleware " + jailKey)
-
-		return f2b
-	}
-	// Keep at most one shared jail per middleware name.
-	// Old handlers keep their pointer; this only bounds registry growth.
-	prefix := name + "-"
-	for key := range globalJails {
-		if strings.HasPrefix(key, prefix) && key != jailKey {
-			delete(globalJails, key)
-		}
-	}
-
-	f2b := fail2ban.New(rules, allowNetIPs)
-	globalJails[jailKey] = f2b
-
-	logger.Info("Plugin: FailToBan created new shared jail for middleware " + jailKey)
-
-	return f2b
-}
 
 // List struct.
 type List struct {
@@ -70,6 +36,27 @@ type SourceCriterion struct {
 	RequestHeaderName string `yaml:"requestHeaderName"`
 }
 
+// JailTypeInMemory is the jail type that keeps the jail in the memory of the
+// Traefik process.
+const JailTypeInMemory = "inMemory"
+
+// JailConfiguration holds the settings of a jail. Each jail type reads the
+// fields it needs.
+type JailConfiguration struct {
+	// Path identifies the jail: the middlewares with the same path share the
+	// same jail. For the inMemory type, it is also the jail file: the jail
+	// loads the bans from it, appends the new bans to it, and reads the
+	// lines that other tools append to it. When empty, the jail is shared in
+	// memory only.
+	Path string `yaml:"path"`
+}
+
+// JailConfig selects where a middleware keeps its jail.
+type JailConfig struct {
+	Type          string            `yaml:"type"`
+	Configuration JailConfiguration `yaml:"configuration"`
+}
+
 // Config struct.
 type Config struct {
 	Denylist        List            `yaml:"denylist"`
@@ -77,7 +64,7 @@ type Config struct {
 	Rules           rules.Rules     `yaml:"port"`
 	SourceCriterion SourceCriterion `yaml:"sourceCriterion"`
 	EnableBlockLogs bool            `yaml:"enableBlockLogs"`
-	SharedJail      bool            `yaml:"sharedJail"`
+	Jail            []JailConfig    `yaml:"jail"`
 
 	// deprecated
 	Blacklist List `yaml:"blacklist"`
@@ -95,6 +82,29 @@ func CreateConfig() *Config {
 		},
 		EnableBlockLogs: true,
 	}
+}
+
+// newFail2Ban creates the Fail2Ban of a middleware. Without a jail
+// configuration, the middleware has its own jail.
+func newFail2Ban(jails []JailConfig, r rules.RulesTransformed, allowNetIPs ipchecking.NetIPs) (*fail2ban.Fail2Ban, error) {
+	if len(jails) == 0 {
+		return fail2ban.New(r, allowNetIPs), nil
+	}
+
+	if len(jails) > 1 {
+		return nil, fmt.Errorf("only one jail is supported, got %d", len(jails))
+	}
+
+	if jails[0].Type != JailTypeInMemory {
+		return nil, fmt.Errorf("unknown jail type %q, the supported type is %q", jails[0].Type, JailTypeInMemory)
+	}
+
+	j, err := jail.Get(jails[0].Configuration.Path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create the jail: %w", err)
+	}
+
+	return fail2ban.NewWithJail(r, allowNetIPs, j), nil
 }
 
 // ImportIP extract all ip from config sources.
@@ -120,7 +130,7 @@ func ImportIP(list List) ([]string, error) {
 
 // New instantiates and returns the required components used to handle a HTTP
 // request.
-func New(_ context.Context, next http.Handler, config *Config, name string) (http.Handler, error) {
+func New(_ context.Context, next http.Handler, config *Config, _ string) (http.Handler, error) {
 	if !config.Rules.Enabled {
 		logger.Info("Plugin: FailToBan is disabled")
 
@@ -179,16 +189,9 @@ func New(_ context.Context, next http.Handler, config *Config, name string) (htt
 		return nil, fmt.Errorf("error when Transforming rules: %w", err)
 	}
 
-	// Get or create jail
-	var f2b *fail2ban.Fail2Ban
-
-	if config.SharedJail {
-		f2b = getOrCreateSharedJail(name, config, rules, allowNetIPs)
-	} else {
-		// Create individual jail
-		f2b = fail2ban.New(rules, allowNetIPs)
-
-		logger.Info("Plugin: FailToBan created individual jail for middleware " + name)
+	f2b, err := newFail2Ban(config.Jail, rules, allowNetIPs)
+	if err != nil {
+		return nil, err
 	}
 
 	c := chain.New(

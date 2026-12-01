@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -72,6 +73,85 @@ func TestPluginLoadsInYaegi(t *testing.T) {
 
 	assert.Equal(t, http.StatusUnauthorized, rw.Code)
 	assert.Equal(t, []string{"a=1", "b=2"}, rw.Header().Values("Set-Cookie"))
+}
+
+// TestPluginJailInYaegi checks that two middlewares with the same jail path
+// share their bans when Yaegi runs the plugin, and that the ban reaches the
+// jail file.
+func TestPluginJailInYaegi(t *testing.T) {
+	t.Parallel()
+
+	goPath := t.TempDir()
+	copyPluginSource(t, filepath.Join("..", ".."), filepath.Join(goPath, "src", pluginImport))
+
+	i := interp.New(interp.Options{GoPath: goPath, Env: os.Environ()})
+	require.NoError(t, i.Use(stdlib.Symbols))
+
+	_, err := i.Eval(`import "` + pluginImport + `"`)
+	require.NoError(t, err)
+
+	fnCreateConfig, err := i.Eval("fail2ban.CreateConfig")
+	require.NoError(t, err)
+
+	fnNew, err := i.Eval("fail2ban.New")
+	require.NoError(t, err)
+
+	jailPath := filepath.Join(t.TempDir(), "jail.csv")
+
+	newHandler := func(name string, code int) http.Handler {
+		t.Helper()
+
+		next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(code)
+		})
+
+		// Fill the configuration with reflection, as Traefik does.
+		cfg := fnCreateConfig.Call(nil)[0]
+		rules := cfg.Elem().FieldByName("Rules")
+		rules.FieldByName("Maxretry").SetInt(2)
+		rules.FieldByName("StatusCode").SetString("401")
+
+		jails := cfg.Elem().FieldByName("Jail")
+		jails.Set(reflect.MakeSlice(jails.Type(), 1, 1))
+		jails.Index(0).FieldByName("Type").SetString("inMemory")
+		jails.Index(0).FieldByName("Configuration").FieldByName("Path").SetString(jailPath)
+
+		results := fnNew.Call([]reflect.Value{
+			reflect.ValueOf(t.Context()),
+			reflect.ValueOf(next),
+			cfg,
+			reflect.ValueOf(name),
+		})
+		require.Len(t, results, 2)
+		require.Nil(t, results[1].Interface())
+
+		handler, ok := reflect.TypeAssert[http.Handler](results[0])
+		require.True(t, ok)
+
+		return handler
+	}
+
+	login := newHandler("login", http.StatusUnauthorized)
+	app := newHandler("app", http.StatusOK)
+
+	serve := func(h http.Handler) int {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+		req.RemoteAddr = "10.0.0.1:1234"
+		rw := httptest.NewRecorder()
+		h.ServeHTTP(rw, req)
+
+		return rw.Code
+	}
+
+	assert.Equal(t, http.StatusUnauthorized, serve(login))
+	assert.Equal(t, http.StatusTooManyRequests, serve(login), "maxretry reached")
+	assert.Equal(t, http.StatusTooManyRequests, serve(app), "the ban applies to the other middleware")
+
+	assert.EventuallyWithT(t, func(c *assert.CollectT) {
+		content, err := os.ReadFile(jailPath)
+		require.NoError(c, err)
+		assert.True(c, strings.HasPrefix(string(content), "10.0.0.1,"))
+	}, 5*time.Second, 10*time.Millisecond, "the ban is written to the jail file")
 }
 
 // copyPluginSource copies the Go files that Traefik loads (no test files) to a

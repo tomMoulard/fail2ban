@@ -1,16 +1,18 @@
 package fail2ban
 
 import (
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -597,90 +599,153 @@ func TestFail2Ban_SuccessiveRequests(t *testing.T) {
 	}
 }
 
-func TestFail2Ban_SuccessiveRequests_SharedJail(t *testing.T) {
+func TestFail2Ban_Jail(t *testing.T) {
 	t.Parallel()
 
-	remoteAddr := testRemoteAddr
+	newConfig := func(jails []JailConfig) *Config {
+		cfg := CreateConfig()
+		cfg.Rules.Maxretry = 3
+		cfg.Rules.StatusCode = "404"
+		cfg.Jail = jails
+
+		return cfg
+	}
+
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		testno, err := strconv.Atoi(r.Header.Get("Testno"))
+		if err != nil {
+			testno = http.StatusOK
+		}
+
+		w.WriteHeader(testno)
+	})
+
+	serve := func(t *testing.T, h http.Handler, remoteIP string, status int) int {
+		t.Helper()
+
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+		req.RemoteAddr = remoteIP + ":1234"
+		req.Header.Set("Testno", strconv.Itoa(status))
+
+		rw := httptest.NewRecorder()
+		h.ServeHTTP(rw, req)
+
+		return rw.Code
+	}
+
 	tests := []struct {
-		name               string
-		cfg                *Config
-		handlerStatus      []int // HTTP code the internal HTTP handler should return
-		expectStatus       []int // HTTP code the downstream client should request after passing through fail2ban
-		expectStatusSecond int
+		name         string
+		jails        func(t *testing.T) []JailConfig
+		expectSecond int
 	}{
 		{
-			name: "shared jail enabled propagates ban",
-			cfg: &Config{
-				Rules: rules.Rules{
-					Enabled:    true,
-					Bantime:    "300s",
-					Findtime:   "300s",
-					Maxretry:   3,
-					StatusCode: "404",
-				},
-				SharedJail: true,
-			},
-			// the remaining OKs will not reach the client as it is banned
-			handlerStatus:      []int{http.StatusNotFound, http.StatusOK, http.StatusNotFound, http.StatusNotFound, http.StatusOK},
-			expectStatus:       []int{http.StatusNotFound, http.StatusOK, http.StatusNotFound, http.StatusTooManyRequests, http.StatusTooManyRequests},
-			expectStatusSecond: http.StatusTooManyRequests,
+			name:         "no jail configuration keeps one jail per router",
+			jails:        func(*testing.T) []JailConfig { return nil },
+			expectSecond: http.StatusOK,
 		},
 		{
-			name: "shared jail disabled does not propagate ban",
-			cfg: &Config{
-				Rules: rules.Rules{
-					Enabled:    true,
-					Bantime:    "300s",
-					Findtime:   "300s",
-					Maxretry:   3,
-					StatusCode: "404",
-				},
-				SharedJail: false,
+			name: "same jail path shares the jail between routers",
+			jails: func(t *testing.T) []JailConfig {
+				t.Helper()
+
+				return []JailConfig{{
+					Type:          JailTypeInMemory,
+					Configuration: JailConfiguration{Path: filepath.Join(t.TempDir(), "jail.csv")},
+				}}
 			},
-			handlerStatus:      []int{http.StatusNotFound, http.StatusOK, http.StatusNotFound, http.StatusNotFound, http.StatusOK},
-			expectStatus:       []int{http.StatusNotFound, http.StatusOK, http.StatusNotFound, http.StatusTooManyRequests, http.StatusTooManyRequests},
-			expectStatusSecond: http.StatusOK,
+			expectSecond: http.StatusTooManyRequests,
 		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			jailKey := fmt.Sprintf("%s-%x", t.Name(), sha256.Sum256([]byte(fmt.Sprintf("%v", test.cfg))))
 
-			globalMu.Lock()
-			delete(globalJails, jailKey)
-			globalMu.Unlock()
+			jails := test.jails(t)
 
-			next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				testno, err := strconv.Atoi(r.Header.Get("Testno"))
-				assert.NoError(t, err)
-
-				w.WriteHeader(testno)
-			})
-
-			handler, err := New(t.Context(), next, test.cfg, jailKey)
-			require.NoError(t, err)
-			handler2, err := New(t.Context(), next, test.cfg, jailKey)
+			sub1, err := New(t.Context(), next, newConfig(jails), "sub1")
 			require.NoError(t, err)
 
-			req := httptest.NewRequest(http.MethodGet, "/", nil)
-			req.RemoteAddr = remoteAddr + ":1234"
+			sub2, err := New(t.Context(), next, newConfig(jails), "sub2")
+			require.NoError(t, err)
 
-			for i := range test.handlerStatus {
-				rw := httptest.NewRecorder()
-
-				req.Header.Set("Testno", strconv.Itoa(test.handlerStatus[i])) // pass the expected value to the mock handler (fail2ban response code may differ)
-				handler.ServeHTTP(rw, req)
-
-				assert.Equal(t, test.expectStatus[i], rw.Code, "request [%d] code", i)
+			for range 2 {
+				assert.Equal(t, http.StatusNotFound, serve(t, sub1, testRemoteAddr, http.StatusNotFound))
 			}
 
-			rw := httptest.NewRecorder()
+			assert.Equal(t, http.StatusTooManyRequests, serve(t, sub1, testRemoteAddr, http.StatusNotFound))
+			assert.Equal(t, test.expectSecond, serve(t, sub2, testRemoteAddr, http.StatusOK))
+			assert.Equal(t, http.StatusOK, serve(t, sub2, "10.0.0.1", http.StatusOK), "other IPs stay allowed")
+		})
+	}
+}
 
-			req.Header.Set("Testno", strconv.Itoa(http.StatusOK))
-			handler2.ServeHTTP(rw, req)
-			assert.Equal(t, test.expectStatusSecond, rw.Code, "request to handler2 code")
+func TestFail2Ban_JailFile(t *testing.T) {
+	t.Parallel()
+
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	path := filepath.Join(t.TempDir(), "jail.csv")
+	require.NoError(t, os.WriteFile(path, []byte("# banned by an external tool\n10.0.0.9\n"), 0o600))
+
+	cfg := CreateConfig()
+	cfg.Rules.Maxretry = 3
+	cfg.Rules.Urlregexps = []rules.Urlregexp{{Regexp: "/admin", Mode: "block"}}
+	cfg.Jail = []JailConfig{{Type: JailTypeInMemory, Configuration: JailConfiguration{Path: path}}}
+
+	h, err := New(t.Context(), next, cfg, "fail2ban")
+	require.NoError(t, err)
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+	req.RemoteAddr = "10.0.0.9:1234"
+	rw := httptest.NewRecorder()
+	h.ServeHTTP(rw, req)
+	assert.Equal(t, http.StatusTooManyRequests, rw.Code, "IP from the jail file is banned")
+
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/admin", nil)
+	req.RemoteAddr = "10.0.0.10:1234"
+	rw = httptest.NewRecorder()
+	h.ServeHTTP(rw, req)
+	assert.Equal(t, http.StatusTooManyRequests, rw.Code)
+
+	assert.EventuallyWithT(t, func(c *assert.CollectT) {
+		content, err := os.ReadFile(filepath.Clean(path))
+		require.NoError(c, err)
+		assert.Contains(c, string(content), "\n10.0.0.10,")
+	}, 5*time.Second, 10*time.Millisecond, "the new ban is written to the jail file")
+}
+
+func TestFail2Ban_JailConfigErrors(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		jails  []JailConfig
+		errMsg string
+	}{
+		{
+			name:   "unknown type",
+			jails:  []JailConfig{{Type: "redis"}},
+			errMsg: `unknown jail type "redis"`,
+		},
+		{
+			name:   "more than one jail",
+			jails:  []JailConfig{{Type: JailTypeInMemory}, {Type: JailTypeInMemory}},
+			errMsg: "only one jail is supported",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := CreateConfig()
+			cfg.Jail = test.jails
+
+			_, err := New(t.Context(), http.NotFoundHandler(), cfg, "fail2ban")
+			require.ErrorContains(t, err, test.errMsg)
 		})
 	}
 }

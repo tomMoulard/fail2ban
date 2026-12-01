@@ -3,26 +3,76 @@ package fail2ban
 
 import (
 	"sync"
+	"time"
 
 	"github.com/tomMoulard/fail2ban/pkg/ipchecking"
 	"github.com/tomMoulard/fail2ban/pkg/rules"
 	utime "github.com/tomMoulard/fail2ban/pkg/utils/time"
 )
 
+// Jail holds what Fail2Ban knows about each IP. Several Fail2Ban instances
+// can share one Jail, so a ban on one router applies to all of them.
+type Jail struct {
+	// OnBan, when set, is called each time an IP goes to jail, with MuIP
+	// held. It must return fast and must not take MuIP.
+	OnBan func(remoteIP string, bannedAt time.Time)
+
+	IPs  map[string]ipchecking.IPViewed
+	MuIP sync.Mutex
+}
+
+// NewJail creates an empty Jail.
+func NewJail() *Jail {
+	return &Jail{IPs: make(map[string]ipchecking.IPViewed)}
+}
+
+// NotifyBan calls OnBan, if set. Call it with MuIP held, after the IP is
+// marked as denied.
+func (j *Jail) NotifyBan(remoteIP string, bannedAt time.Time) {
+	if j.OnBan != nil {
+		j.OnBan(remoteIP, bannedAt)
+	}
+}
+
+// Apply puts remoteIP in jail from bannedAt on, unless the jail already holds
+// a ban for it that started at bannedAt or later. It does not call OnBan.
+func (j *Jail) Apply(remoteIP string, bannedAt time.Time) bool {
+	j.MuIP.Lock()
+	defer j.MuIP.Unlock()
+
+	ip, found := j.IPs[remoteIP]
+	if found && ip.Denied && !ip.Viewed.Before(bannedAt) {
+		return false
+	}
+
+	j.IPs[remoteIP] = ipchecking.IPViewed{
+		Viewed: bannedAt,
+		Count:  ip.Count,
+		Denied: true,
+	}
+
+	return true
+}
+
 // Fail2Ban is a fail2ban implementation.
 type Fail2Ban struct {
-	rules rules.RulesTransformed
+	*Jail
 
-	MuIP      sync.Mutex
-	IPs       map[string]ipchecking.IPViewed
+	rules     rules.RulesTransformed
 	allowList ipchecking.NetIPs
 }
 
-// New creates a new Fail2Ban.
+// New creates a new Fail2Ban with its own Jail.
 func New(rules rules.RulesTransformed, allowList ipchecking.NetIPs) *Fail2Ban {
+	return NewWithJail(rules, allowList, NewJail())
+}
+
+// NewWithJail creates a new Fail2Ban that keeps its state in jail. Each
+// Fail2Ban applies its own rules to the shared state.
+func NewWithJail(rules rules.RulesTransformed, allowList ipchecking.NetIPs, jail *Jail) *Fail2Ban {
 	return &Fail2Ban{
+		Jail:      jail,
 		rules:     rules,
-		IPs:       make(map[string]ipchecking.IPViewed),
 		allowList: allowList,
 	}
 }
@@ -70,11 +120,13 @@ func (u *Fail2Ban) ShouldAllow(remoteIP string) bool {
 
 	if utime.Now().Before(ip.Viewed.Add(u.rules.Findtime)) {
 		if ip.Count+1 >= u.rules.MaxRetry {
+			now := utime.Now()
 			u.IPs[remoteIP] = ipchecking.IPViewed{
-				Viewed: utime.Now(),
+				Viewed: now,
 				Count:  ip.Count + 1,
 				Denied: true,
 			}
+			u.NotifyBan(remoteIP, now)
 
 			return false
 		}

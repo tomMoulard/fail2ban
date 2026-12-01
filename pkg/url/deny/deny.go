@@ -41,11 +41,13 @@ func (d *deny) ServeHTTP(w http.ResponseWriter, r *http.Request) (*chain.Status,
 
 	for _, reg := range d.regs {
 		if reg.MatchString(r.URL.String()) {
+			now := time.Now()
 			d.f2b.IPs[reqData.RemoteIP] = ipchecking.IPViewed{
-				Viewed: time.Now(),
+				Viewed: now,
 				Count:  ip.Count + 1,
 				Denied: true,
 			}
+			d.f2b.NotifyBan(reqData.RemoteIP, now)
 
 			if d.enableBlockLogs {
 				logger.Info("Plugin: FailToBan: IP blocked",

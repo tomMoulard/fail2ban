@@ -96,16 +96,61 @@ testData:
 |---|---|---|
 | `enableBlockLogs` | `true` | When `true`, a structured log entry is emitted each time an IP is blocked (denylist, ban, or status-code ban). Set to `false` to suppress these logs. |
 
-### Shared Jail
+### Jail
 
-By default, each middleware instance has its own jail. To share a jail across multiple routers using the same middleware name, set `sharedJail` to `true`:
+A jail is the list of the IPs that the plugin follows and bans. By default,
+Traefik makes one instance of the middleware for each router, and each
+instance has its own jail. Thus a ban on `sub1.example.com` does not apply to
+`sub2.example.com`. The jail is also lost when Traefik restarts.
+
+To share one jail between routers, give them the same jail configuration:
 
 ```yml
 testData:
-  sharedJail: true
+  jail:
+    - type: inMemory
+      configuration:
+        path: "/data/fail2ban/jail.csv"
+  rules:
+    bantime: "3h"
+    findtime: "10m"
+    maxretry: 4
 ```
 
-When enabled, all routers using the same named middleware will share the same jail, allowing bans to propagate across subdomains.
+| Field | Default | Description |
+|---|---|---|
+| `type` | | The jail type. Only `inMemory` is available. |
+| `configuration.path` | `""` | The jail file. The middlewares with the same path share the same jail. When empty, the middlewares share a jail in memory, without a file. |
+
+Each middleware keeps its own `rules`. If a middleware bans an IP, the other
+middlewares that share the jail also block that IP until their own `bantime`
+ends.
+
+The jail file holds one ban on each line, in the format `<ip>[,<time>]`:
+
+```csv
+# A line that starts with "#" is a comment.
+203.0.113.7
+198.51.100.4,2026-12-01T10:00:00Z
+```
+
+- The time is the start of the ban, in RFC 3339 format. If the line has no
+  time, the ban starts when the plugin reads the line.
+- At start, the plugin reads all the file. Then it reads the new lines every
+  10 seconds.
+- The plugin adds a line to the file for each new ban. Thus the bans stay
+  after a restart of Traefik.
+- Other tools can add lines to the file to ban IPs, for example a fail2ban
+  action or a script that reads the logs of your login page.
+- The plugin does not remove lines from the file. If the file gets too large,
+  rotate or truncate it. The plugin then reads the file again from the start.
+- A relative path starts from the working directory of Traefik. Traefik must
+  be able to write in the directory of the file.
+- Each Traefik instance keeps its jail in its own memory. Two Traefik
+  instances that use the same file share the bans only through the file, with
+  a delay of up to 10 seconds.
+
+Only one jail is available for each middleware at this time.
 
 ### Allowlist
 You can allowlist some IP using this:
