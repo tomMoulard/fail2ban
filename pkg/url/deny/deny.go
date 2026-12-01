@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	gotime "time"
 
 	"github.com/tomMoulard/fail2ban/pkg/chain"
 	"github.com/tomMoulard/fail2ban/pkg/data"
@@ -17,14 +18,21 @@ import (
 type deny struct {
 	regs            []*regexp.Regexp
 	f2b             *fail2ban.Fail2Ban
+	bantime         gotime.Duration
 	enableBlockLogs bool
+	log             *logger.Logger
 }
 
-func New(regs []*regexp.Regexp, f2b *fail2ban.Fail2Ban, enableBlockLogs bool) *deny {
+// New returns a handler that bans the IPs that request a URL matched by regs.
+// It logs each ban with log, and uses bantime to tell a new ban from a ban
+// that is still running.
+func New(regs []*regexp.Regexp, f2b *fail2ban.Fail2Ban, bantime gotime.Duration, enableBlockLogs bool, log *logger.Logger) *deny {
 	return &deny{
 		regs:            regs,
 		f2b:             f2b,
+		bantime:         bantime,
 		enableBlockLogs: enableBlockLogs,
+		log:             log,
 	}
 }
 
@@ -42,6 +50,7 @@ func (d *deny) ServeHTTP(w http.ResponseWriter, r *http.Request) (*chain.Status,
 	for _, reg := range d.regs {
 		if reg.MatchString(r.URL.String()) {
 			now := time.Now()
+			wasBanned := ip.Denied && now.Before(ip.Viewed.Add(d.bantime))
 			d.f2b.IPs[reqData.RemoteIP] = ipchecking.IPViewed{
 				Viewed: now,
 				Count:  ip.Count + 1,
@@ -49,8 +58,12 @@ func (d *deny) ServeHTTP(w http.ResponseWriter, r *http.Request) (*chain.Status,
 			}
 			d.f2b.NotifyBan(reqData.RemoteIP, now)
 
+			if !wasBanned {
+				d.log.Ban(reqData.RemoteIP, "url rule: "+reg.String(), d.bantime)
+			}
+
 			if d.enableBlockLogs {
-				logger.Info("Plugin: FailToBan: IP blocked",
+				d.log.Debug("Plugin: FailToBan: IP blocked",
 					logger.WithIP(reqData.RemoteIP),
 					logger.WithReason("url rule: "+reg.String()),
 					logger.WithStatusCode(http.StatusTooManyRequests),

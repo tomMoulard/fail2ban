@@ -15,15 +15,16 @@ import (
 type deny struct {
 	list            ipchecking.NetIPs
 	enableBlockLogs bool
+	log             *logger.Logger
 }
 
-func New(ipList []string, enableBlockLogs bool) (*deny, error) {
+func New(ipList []string, enableBlockLogs bool, log *logger.Logger) (*deny, error) {
 	list, err := ipchecking.ParseNetIPs(ipList)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create new net ips: %w", err)
 	}
 
-	return &deny{list: list, enableBlockLogs: enableBlockLogs}, nil
+	return &deny{list: list, enableBlockLogs: enableBlockLogs, log: log}, nil
 }
 
 func (d *deny) ServeHTTP(w http.ResponseWriter, r *http.Request) (*chain.Status, error) {
@@ -34,7 +35,7 @@ func (d *deny) ServeHTTP(w http.ResponseWriter, r *http.Request) (*chain.Status,
 
 	if d.list.Contains(reqData.RemoteIP) {
 		if d.enableBlockLogs {
-			logger.Info("Plugin: FailToBan: IP blocked",
+			d.log.Debug("Plugin: FailToBan: IP blocked",
 				logger.WithIP(reqData.RemoteIP),
 				logger.WithReason("static denylist"),
 				logger.WithStatusCode(http.StatusTooManyRequests),

@@ -62,7 +62,7 @@ func TestData(t *testing.T) {
 				req.RemoteAddr = "bad-addr-no-port"
 			}
 
-			req, err := ServeHTTP(recorder, req, test.requestHeaderName)
+			req, err := ServeHTTP(recorder, req, test.requestHeaderName, nil)
 			if test.expectError {
 				require.Error(t, err)
 
@@ -91,7 +91,7 @@ func TestGetData_InvalidData(t *testing.T) {
 				t.Helper()
 
 				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.com/foo", nil)
-				req, err := ServeHTTP(nil, req, "")
+				req, err := ServeHTTP(nil, req, "", nil)
 				require.NoError(t, err)
 
 				return req

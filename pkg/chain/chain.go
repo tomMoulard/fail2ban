@@ -27,6 +27,7 @@ type ChainHandler interface {
 type Chain interface {
 	ServeHTTP(w http.ResponseWriter, r *http.Request)
 	WithStatus(status http.Handler)
+	WithLogger(log *logger.Logger)
 }
 
 type chain struct {
@@ -34,6 +35,7 @@ type chain struct {
 	final             http.Handler
 	status            *http.Handler
 	requestHeaderName string
+	log               *logger.Logger
 }
 
 // New creates a new chain.
@@ -50,11 +52,17 @@ func (c *chain) WithStatus(status http.Handler) {
 	c.status = &status
 }
 
+// WithLogger sets the logger of the chain. Without it, the chain writes with
+// the default logger.
+func (c *chain) WithLogger(log *logger.Logger) {
+	c.log = log
+}
+
 // ServeHTTP chains the handlers together, and calls the final handler at the end.
 func (c *chain) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	newReq, err := data.ServeHTTP(w, r, c.requestHeaderName)
+	newReq, err := data.ServeHTTP(w, r, c.requestHeaderName, c.log)
 	if err != nil {
-		logger.Error("Plugin: FailToBan: failed to extract IP, passing through",
+		c.log.Error("Plugin: FailToBan: failed to extract IP, passing through",
 			logger.WithHeader(c.requestHeaderName),
 			logger.WithErr(err.Error()),
 		)
@@ -70,7 +78,7 @@ func (c *chain) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	for _, handler := range c.handlers {
 		s, err := handler.ServeHTTP(w, r)
 		if err != nil {
-			logger.Error("Plugin: FailToBan: handler error",
+			c.log.Error("Plugin: FailToBan: handler error",
 				logger.WithErr(err.Error()),
 			)
 

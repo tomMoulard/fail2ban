@@ -24,9 +24,10 @@ type Data struct {
 // ServeHTTP sets data in the request context, to be extracted with GetData.
 // If requestHeaderName is non-empty, the IP is read from that request header
 // (e.g. "Cf-Connecting-Ip") instead of r.RemoteAddr.
-// If the header is configured but missing, it falls back to r.RemoteAddr with a warning.
-func ServeHTTP(w http.ResponseWriter, r *http.Request, requestHeaderName string) (*http.Request, error) {
-	remoteIP, err := extractRemoteIP(r, requestHeaderName)
+// If the header is configured but missing, it falls back to r.RemoteAddr and
+// writes a warning with log. A nil log writes with the default logger.
+func ServeHTTP(w http.ResponseWriter, r *http.Request, requestHeaderName string, log *logger.Logger) (*http.Request, error) {
+	remoteIP, err := extractRemoteIP(r, requestHeaderName, log)
 	if err != nil {
 		return nil, err
 	}
@@ -36,14 +37,14 @@ func ServeHTTP(w http.ResponseWriter, r *http.Request, requestHeaderName string)
 	return r.WithContext(context.WithValue(r.Context(), contextDataKey, d)), nil
 }
 
-func extractRemoteIP(r *http.Request, requestHeaderName string) (string, error) {
+func extractRemoteIP(r *http.Request, requestHeaderName string, log *logger.Logger) (string, error) {
 	if requestHeaderName == "" {
 		return remoteAddrIP(r)
 	}
 
 	headerValue := r.Header.Get(requestHeaderName)
 	if headerValue == "" {
-		return fallbackToRemoteAddr(r, requestHeaderName, "Plugin: FailToBan: header missing, falling back to RemoteAddr")
+		return fallbackToRemoteAddr(r, log, requestHeaderName, "Plugin: FailToBan: header missing, falling back to RemoteAddr")
 	}
 
 	candidate := strings.TrimSpace(strings.SplitN(headerValue, ",", headerSplitLimit)[0])
@@ -51,16 +52,16 @@ func extractRemoteIP(r *http.Request, requestHeaderName string) (string, error) 
 		return candidate, nil
 	}
 
-	return fallbackToRemoteAddr(r, requestHeaderName, "Plugin: FailToBan: invalid IP in header, falling back to RemoteAddr")
+	return fallbackToRemoteAddr(r, log, requestHeaderName, "Plugin: FailToBan: invalid IP in header, falling back to RemoteAddr")
 }
 
-func fallbackToRemoteAddr(r *http.Request, headerName, warnMsg string) (string, error) {
+func fallbackToRemoteAddr(r *http.Request, log *logger.Logger, headerName, warnMsg string) (string, error) {
 	ip, err := remoteAddrIP(r)
 	if err != nil {
 		return "", err
 	}
 
-	logger.Warn(warnMsg,
+	log.Warn(warnMsg,
 		logger.WithHeader(headerName),
 		logger.WithFallbackIP(ip),
 	)

@@ -1,10 +1,13 @@
 package deny
 
 import (
+	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strings"
 	"testing"
+	gotime "time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -12,6 +15,7 @@ import (
 	"github.com/tomMoulard/fail2ban/pkg/data"
 	"github.com/tomMoulard/fail2ban/pkg/fail2ban"
 	"github.com/tomMoulard/fail2ban/pkg/ipchecking"
+	"github.com/tomMoulard/fail2ban/pkg/logger"
 	"github.com/tomMoulard/fail2ban/pkg/rules"
 	"github.com/tomMoulard/fail2ban/pkg/utils/time"
 )
@@ -50,11 +54,11 @@ func TestDeny(t *testing.T) {
 			t.Parallel()
 
 			f2b := fail2ban.New(rules.RulesTransformed{}, nil)
-			d := New(test.regs, f2b, true)
+			d := New(test.regs, f2b, 0, true, nil)
 
 			recorder := &httptest.ResponseRecorder{}
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.com/foo", nil)
-			req, err := data.ServeHTTP(recorder, req, "")
+			req, err := data.ServeHTTP(recorder, req, "", nil)
 			require.NoError(t, err)
 
 			got, err := d.ServeHTTP(recorder, req)
@@ -72,4 +76,32 @@ func TestDeny(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestDenyLogsBan checks that a URL rule logs the ban of an IP once, and not
+// again while the ban runs (#246).
+func TestDenyLogsBan(t *testing.T) {
+	t.Parallel()
+
+	var stdout, stderr bytes.Buffer
+
+	log := logger.NewWithWriters(logger.LevelInfo, &stdout, &stderr)
+	f2b := fail2ban.New(rules.RulesTransformed{}, nil)
+	d := New([]*regexp.Regexp{regexp.MustCompile(`/wp-admin`)}, f2b, gotime.Hour, true, log)
+
+	for range 2 {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.com/wp-admin", nil)
+		req, err := data.ServeHTTP(httptest.NewRecorder(), req, "", nil)
+		require.NoError(t, err)
+
+		got, err := d.ServeHTTP(httptest.NewRecorder(), req)
+		require.NoError(t, err)
+		assert.Equal(t, &chain.Status{Return: true}, got)
+	}
+
+	assert.Equal(t, 1, strings.Count(stderr.String(), "IP banned"), stderr.String())
+	assert.Contains(t, stderr.String(), `"reason":"url rule: /wp-admin"`)
+	assert.Contains(t, stderr.String(), `"bantime":"1h0m0s"`)
+	assert.NotContains(t, stderr.String(), "IP blocked", "the per-request line is a debug line")
+	assert.Equal(t, 2, strings.Count(stdout.String(), "IP blocked"), stdout.String())
 }

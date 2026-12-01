@@ -17,7 +17,7 @@ metadata:
 spec:
   plugin:
     fail2ban:
-      logLevel: DEBUG
+      logLevel: INFO
       denylist:
         ip: 127.0.0.1
 ```
@@ -77,14 +77,18 @@ testData:
 > **Note:** If the configured header is missing from an incoming request, the
 > plugin falls back to `r.RemoteAddr` and logs a warning.
 
-### Block Logs
+### Logs
 
-By default, the plugin logs a structured JSON entry every time an IP is blocked.
-If this is too noisy for your environment, you can disable it:
+The plugin writes structured JSON log entries through the Traefik logger.
+A Traefik plugin has two outputs: Traefik writes the first one at its `DEBUG`
+level and the second one at its `ERROR` level. The `logLevel` option selects
+the lowest plugin level that goes to the second output. Thus, Traefik shows
+these entries with its default log configuration. Traefik shows the other
+entries only when its own log level is `DEBUG`.
 
 ```yml
 testData:
-  enableBlockLogs: false
+  logLevel: INFO
   rules:
     bantime: "3h"
     findtime: "10m"
@@ -94,7 +98,31 @@ testData:
 
 | Field | Default | Description |
 |---|---|---|
-| `enableBlockLogs` | `true` | When `true`, a structured log entry is emitted each time an IP is blocked (denylist, ban, or status-code ban). Set to `false` to suppress these logs. |
+| `logLevel` | `ERROR` | The lowest plugin level that Traefik shows at its `ERROR` level. One of `DEBUG`, `INFO`, `WARN` or `ERROR`. The case does not matter. If the value is not known, the plugin uses `ERROR` and writes an error entry. |
+| `enableBlockLogs` | `true` | When `true`, the plugin writes a `DEBUG` entry each time it blocks a request (denylist, ban, or status-code ban). Set to `false` to suppress these entries. |
+
+Each entry keeps its plugin level in its `level` field, but Traefik labels it
+`debug` or `error` from the output that it used.
+
+The plugin levels are:
+
+| Level | Entries |
+|---|---|
+| `DEBUG` | Each blocked request (`IP blocked`). |
+| `INFO` | Each ban (`IP banned`) and each unban (`IP unbanned`). The plugin is disabled. |
+| `WARN` | A deprecated option. A missing or invalid IP in the `sourceCriterion` header. |
+| `ERROR` | A failure: for example, the plugin cannot write the jail file or send a notification. |
+
+Several middlewares can share one [jail](#jail), so the jail entries do not
+follow `logLevel`. Traefik writes the jail warnings at its `DEBUG` level and
+the jail errors at its `ERROR` level.
+
+To see each ban and each unban without the Traefik `DEBUG` logs, set
+`logLevel: INFO`. An entry looks like this:
+
+```json
+{"time":"2026-12-01T09:25:27Z","level":"info","msg":"Plugin: FailToBan: IP banned","ip":"192.0.2.1","reason":"4 requests in 10m0s, maxretry is 4","bantime":"3h0m0s"}
+```
 
 ### Jail
 
@@ -183,9 +211,6 @@ testData:
 
 Where you can use some IP in an array of files or directly in the
 configuration.
-
-Please note that Fail2ban logs will _only_ be visible when Traefik's log level
-is set to `DEBUG`.
 
 ## Fail2ban
 We plan to use all default fail2ban configuration but at this time only a

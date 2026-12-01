@@ -14,10 +14,11 @@ import (
 type handler struct {
 	f2b             *fail2ban.Fail2Ban
 	enableBlockLogs bool
+	log             *logger.Logger
 }
 
-func New(f2b *fail2ban.Fail2Ban, enableBlockLogs bool) *handler {
-	return &handler{f2b: f2b, enableBlockLogs: enableBlockLogs}
+func New(f2b *fail2ban.Fail2Ban, enableBlockLogs bool, log *logger.Logger) *handler {
+	return &handler{f2b: f2b, enableBlockLogs: enableBlockLogs, log: log}
 }
 
 // ServeHTTP iterates over every headers to match the ones specified in the
@@ -30,7 +31,7 @@ func (h *handler) ServeHTTP(rw http.ResponseWriter, req *http.Request) (*chain.S
 
 	if !h.f2b.IsNotBanned(reqData.RemoteIP) {
 		if h.enableBlockLogs {
-			logger.Info("Plugin: FailToBan: IP blocked",
+			h.log.Debug("Plugin: FailToBan: IP blocked",
 				logger.WithIP(reqData.RemoteIP),
 				logger.WithReason("banned"),
 				logger.WithStatusCode(http.StatusTooManyRequests),

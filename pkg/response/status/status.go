@@ -16,9 +16,10 @@ type status struct {
 	codeRanges      HTTPCodeRanges
 	f2b             *fail2ban.Fail2Ban
 	enableBlockLogs bool
+	log             *logger.Logger
 }
 
-func New(next http.Handler, statusCode string, f2b *fail2ban.Fail2Ban, enableBlockLogs bool) (*status, error) {
+func New(next http.Handler, statusCode string, f2b *fail2ban.Fail2Ban, enableBlockLogs bool, log *logger.Logger) (*status, error) {
 	codeRanges, err := NewHTTPCodeRanges(strings.Split(statusCode, ","))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create HTTP code ranges: %w", err)
@@ -29,6 +30,7 @@ func New(next http.Handler, statusCode string, f2b *fail2ban.Fail2Ban, enableBlo
 		codeRanges:      codeRanges,
 		f2b:             f2b,
 		enableBlockLogs: enableBlockLogs,
+		log:             log,
 	}, nil
 }
 
@@ -53,7 +55,7 @@ func (s *status) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	catcher.allowedRequest = s.f2b.ShouldAllow(data.RemoteIP)
 	if !catcher.allowedRequest {
 		if s.enableBlockLogs {
-			logger.Info("Plugin: FailToBan: IP blocked",
+			s.log.Debug("Plugin: FailToBan: IP blocked",
 				logger.WithIP(data.RemoteIP),
 				logger.WithReason("status code ban"),
 				logger.WithStatusCode(catcher.getCode()),
@@ -74,7 +76,7 @@ func (s *status) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	_, err := w.Write(catcher.bytes)
 	if err != nil {
-		logger.Error("Plugin: FailToBan: failed to write response",
+		s.log.Error("Plugin: FailToBan: failed to write response",
 			logger.WithErr(err.Error()),
 		)
 	}

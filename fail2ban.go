@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/tomMoulard/fail2ban/pkg/chain"
 	"github.com/tomMoulard/fail2ban/pkg/fail2ban"
@@ -68,6 +69,11 @@ type Config struct {
 	Jail            []JailConfig         `yaml:"jail"`
 	Notifications   notifications.Config `yaml:"notifications"`
 
+	// LogLevel is the lowest level of the plugin logs that Traefik shows at
+	// its ERROR level. Traefik shows the other plugin logs at its DEBUG
+	// level only. One of DEBUG, INFO, WARN, ERROR.
+	LogLevel string `yaml:"logLevel"`
+
 	// deprecated
 	Blacklist List `yaml:"blacklist"`
 	// deprecated
@@ -83,6 +89,7 @@ func CreateConfig() *Config {
 			Enabled:  true,
 		},
 		EnableBlockLogs: true,
+		LogLevel:        "ERROR",
 	}
 }
 
@@ -133,8 +140,10 @@ func ImportIP(list List) ([]string, error) {
 // New instantiates and returns the required components used to handle a HTTP
 // request.
 func New(ctx context.Context, next http.Handler, config *Config, _ string) (http.Handler, error) {
+	log := newLogger(config.LogLevel)
+
 	if !config.Rules.Enabled {
-		logger.Info("Plugin: FailToBan is disabled")
+		log.Info("Plugin: FailToBan is disabled")
 
 		return next, nil
 	}
@@ -145,7 +154,7 @@ func New(ctx context.Context, next http.Handler, config *Config, _ string) (http
 	}
 
 	if len(config.Whitelist.IP) > 0 || len(config.Whitelist.Files) > 0 {
-		logger.Warn("Plugin: FailToBan: 'whitelist' is deprecated, please use 'allowlist' instead")
+		log.Warn("Plugin: FailToBan: 'whitelist' is deprecated, please use 'allowlist' instead")
 
 		whiteips, err := ImportIP(config.Whitelist)
 		if err != nil {
@@ -171,7 +180,7 @@ func New(ctx context.Context, next http.Handler, config *Config, _ string) (http
 	}
 
 	if len(config.Blacklist.IP) > 0 || len(config.Blacklist.Files) > 0 {
-		logger.Warn("Plugin: FailToBan: 'blacklist' is deprecated, please use 'denylist' instead")
+		log.Warn("Plugin: FailToBan: 'blacklist' is deprecated, please use 'denylist' instead")
 
 		blackips, err := ImportIP(config.Blacklist)
 		if err != nil {
@@ -181,7 +190,7 @@ func New(ctx context.Context, next http.Handler, config *Config, _ string) (http
 		denyIPs = append(denyIPs, blackips...)
 	}
 
-	denyHandler, err := lDeny.New(denyIPs, config.EnableBlockLogs)
+	denyHandler, err := lDeny.New(denyIPs, config.EnableBlockLogs, log)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse denylist IPs: %w", err)
 	}
@@ -203,22 +212,29 @@ func New(ctx context.Context, next http.Handler, config *Config, _ string) (http
 
 	if notifier != nil {
 		go notifier.Run(ctx)
-
-		f2b.SetBanNotifier(notifier.Ban)
 	}
+
+	f2b.SetBanNotifier(func(remoteIP, reason string, bantime time.Duration) {
+		log.Ban(remoteIP, reason, bantime)
+
+		if notifier != nil {
+			notifier.Ban(remoteIP, reason, bantime)
+		}
+	})
 
 	c := chain.New(
 		next,
 		config.SourceCriterion.RequestHeaderName,
 		denyHandler,
 		allowHandler,
-		uDeny.New(rules.URLRegexpBan, f2b, config.EnableBlockLogs),
+		uDeny.New(rules.URLRegexpBan, f2b, rules.Bantime, config.EnableBlockLogs, log),
 		uAllow.New(rules.URLRegexpAllow),
-		f2bHandler.New(f2b, config.EnableBlockLogs),
+		f2bHandler.New(f2b, config.EnableBlockLogs, log),
 	)
+	c.WithLogger(log)
 
 	if rules.StatusCode != "" {
-		statusCodeHandler, err := status.New(next, rules.StatusCode, f2b, config.EnableBlockLogs)
+		statusCodeHandler, err := status.New(next, rules.StatusCode, f2b, config.EnableBlockLogs, log)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create status handler: %w", err)
 		}
@@ -227,4 +243,19 @@ func New(ctx context.Context, next http.Handler, config *Config, _ string) (http
 	}
 
 	return c, nil
+}
+
+// newLogger returns the logger of a middleware. An unknown level does not
+// stop the middleware: the logger uses the default level and says so.
+func newLogger(logLevel string) *logger.Logger {
+	level, err := logger.ParseLevel(logLevel)
+	log := logger.New(level)
+
+	if err != nil {
+		log.Error("Plugin: FailToBan: invalid logLevel, ERROR is used",
+			logger.WithErr(err.Error()),
+		)
+	}
+
+	return log
 }

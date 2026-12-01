@@ -819,3 +819,27 @@ func TestNotificationsWebhook(t *testing.T) {
 	case <-time.After(200 * time.Millisecond):
 	}
 }
+
+// TestNewUnknownLogLevel checks that an unknown logLevel does not stop the
+// middleware: before #246, the plugin ignored logLevel, so old
+// configurations can hold any value.
+func TestNewUnknownLogLevel(t *testing.T) {
+	t.Parallel()
+
+	cfg := CreateConfig()
+	cfg.LogLevel = "TRACE"
+
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	handler, err := New(t.Context(), next, cfg, "fail2ban_test")
+	require.NoError(t, err)
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+	req.RemoteAddr = "192.0.2.8:1234"
+	rw := httptest.NewRecorder()
+	handler.ServeHTTP(rw, req)
+
+	assert.Equal(t, http.StatusOK, rw.Code)
+}

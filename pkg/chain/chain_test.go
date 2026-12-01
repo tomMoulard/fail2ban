@@ -102,7 +102,7 @@ func TestChain(t *testing.T) {
 			c := New(test.finalHandler, "", test.handlers...)
 			recorder := &httptest.ResponseRecorder{}
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.com/foo", nil)
-			req, err := data.ServeHTTP(recorder, req, "")
+			req, err := data.ServeHTTP(recorder, req, "", nil)
 			require.NoError(t, err)
 
 			c.ServeHTTP(recorder, req)

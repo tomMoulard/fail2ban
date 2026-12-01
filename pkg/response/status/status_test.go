@@ -116,12 +116,12 @@ func TestStatus(t *testing.T) {
 				Bantime:  300 * time.Second,
 			}, nil)
 			f2b.IPs = test.ips
-			d, err := New(next, test.codeRanges, f2b, true)
+			d, err := New(next, test.codeRanges, f2b, true, nil)
 			require.NoError(t, err)
 
 			recorder := &httptest.ResponseRecorder{}
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.com/foo", nil)
-			req, err = data.ServeHTTP(recorder, req, "")
+			req, err = data.ServeHTTP(recorder, req, "", nil)
 			require.NoError(t, err)
 
 			var b bytes.Buffer
@@ -236,11 +236,11 @@ func TestHeaderCopying(t *testing.T) {
 			// Set IP viewed state
 			maps.Copy(f2b.IPs, test.ips)
 
-			statusHandler, err := New(next, test.codeRanges, f2b, true)
+			statusHandler, err := New(next, test.codeRanges, f2b, true, nil)
 			require.NoError(t, err)
 
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
-			req, err = data.ServeHTTP(httptest.NewRecorder(), req, "")
+			req, err = data.ServeHTTP(httptest.NewRecorder(), req, "", nil)
 			require.NoError(t, err)
 
 			d := data.GetData(req)
@@ -338,11 +338,11 @@ func TestMultiValueHeadersAreNotFolded(t *testing.T) {
 			})
 			require.NoError(t, err)
 
-			statusHandler, err := New(next, "400,402-499", fail2ban.New(rulesTransformed, nil), true)
+			statusHandler, err := New(next, "400,402-499", fail2ban.New(rulesTransformed, nil), true, nil)
 			require.NoError(t, err)
 
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
-			req, err = data.ServeHTTP(httptest.NewRecorder(), req, "")
+			req, err = data.ServeHTTP(httptest.NewRecorder(), req, "", nil)
 			require.NoError(t, err)
 
 			recorder := httptest.NewRecorder()

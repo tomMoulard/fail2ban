@@ -3,6 +3,7 @@
 package yaegi_test
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"io/fs"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -226,6 +228,122 @@ func TestPluginNotificationsInYaegi(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatalf("the webhook did not get %q", want)
 		}
+	}
+}
+
+// lockedBuffer is a bytes.Buffer that the plugin goroutines can write to while
+// the test reads it.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.buf.String()
+}
+
+// TestPluginLogLevelInYaegi checks where the plugin writes its logs when Yaegi
+// runs it with the same outputs as Traefik: Traefik logs the plugin stdout at
+// its DEBUG level and the plugin stderr at its ERROR level (#246).
+func TestPluginLogLevelInYaegi(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		logLevel       string
+		wantBanStderr  bool
+		wantBlockedOut bool
+	}{
+		{logLevel: "", wantBanStderr: false, wantBlockedOut: true},
+		{logLevel: "INFO", wantBanStderr: true, wantBlockedOut: true},
+	}
+
+	for _, test := range tests {
+		t.Run("logLevel="+test.logLevel, func(t *testing.T) {
+			t.Parallel()
+
+			goPath := t.TempDir()
+			copyPluginSource(t, filepath.Join("..", ".."), filepath.Join(goPath, "src", pluginImport))
+
+			// Traefik binds these outputs to its DEBUG and ERROR levels.
+			var traefikDebug, traefikError lockedBuffer
+
+			i := interp.New(interp.Options{GoPath: goPath, Env: os.Environ(), Stdout: &traefikDebug, Stderr: &traefikError})
+			require.NoError(t, i.Use(stdlib.Symbols))
+
+			_, err := i.Eval(`import "` + pluginImport + `"`)
+			require.NoError(t, err)
+
+			fnCreateConfig, err := i.Eval("fail2ban.CreateConfig")
+			require.NoError(t, err)
+
+			fnNew, err := i.Eval("fail2ban.New")
+			require.NoError(t, err)
+
+			// Fill the configuration with reflection, as Traefik does.
+			cfg := fnCreateConfig.Call(nil)[0]
+			if test.logLevel != "" {
+				cfg.Elem().FieldByName("LogLevel").SetString(test.logLevel)
+			}
+
+			rules := cfg.Elem().FieldByName("Rules")
+			rules.FieldByName("Maxretry").SetInt(2)
+			rules.FieldByName("Bantime").SetString("100ms")
+			rules.FieldByName("StatusCode").SetString("401")
+
+			next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusUnauthorized)
+			})
+
+			results := fnNew.Call([]reflect.Value{
+				reflect.ValueOf(t.Context()),
+				reflect.ValueOf(next),
+				cfg,
+				reflect.ValueOf("fail2ban"),
+			})
+			require.Len(t, results, 2)
+			require.Nil(t, results[1].Interface())
+
+			handler, ok := reflect.TypeAssert[http.Handler](results[0])
+			require.True(t, ok)
+
+			for range 3 {
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+				req.RemoteAddr = "10.0.0.1:1234"
+				handler.ServeHTTP(httptest.NewRecorder(), req)
+			}
+
+			banned := traefikDebug.String()
+			if test.wantBanStderr {
+				banned = traefikError.String()
+			}
+
+			assert.Contains(t, banned, `"msg":"Plugin: FailToBan: IP banned","ip":"10.0.0.1"`)
+			assert.EventuallyWithT(t, func(c *assert.CollectT) {
+				out := traefikDebug.String()
+				if test.wantBanStderr {
+					out = traefikError.String()
+				}
+
+				assert.Contains(c, out, `"msg":"Plugin: FailToBan: IP unbanned","ip":"10.0.0.1"`)
+			}, 5*time.Second, 10*time.Millisecond)
+
+			assert.NotContains(t, traefikError.String(), "IP blocked", "the per-request line is a debug line")
+			assert.Contains(t, traefikDebug.String(), "IP blocked")
+
+			if !test.wantBanStderr {
+				assert.Empty(t, traefikError.String())
+			}
+		})
 	}
 }
 
