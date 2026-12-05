@@ -281,18 +281,18 @@ testData:
     statuscode: "400,401,403-499"
 ```
 
-Where:
- - `findtime`: is the time slot used to count requests (if there is too many
-requests with the same ip in this slot of time, the ip goes into ban). You can
-use 'smart' strings: "4h", "2m", "1s", ...
- - `bantime`: correspond to the amount of time the IP is in Ban mode.
- - `maxretry`: number of request before Ban mode.
- - `enabled`: allow to enable or disable the plugin (must be set to `true` to
-enable the plugin).
- - `urlregexp`: a regexp list to block / allow requests with regexps on the url
- - `statuscode`: a comma separated list of status code (or range of status
-codes) to consider as a failed request. If it is empty, each request counts
-toward `maxretry`.
+| Field | Default | Description |
+|---|---|---|
+| `findtime` | `120s` | The time slot in which the plugin counts the requests of an IP. If an IP sends too many requests in this slot, the plugin bans it. Use a duration such as `4h`, `2m` or `1s`. |
+| `bantime` | `300s` | The time that the IP stays banned. |
+| `maxretry` | `0` | The number of requests in `findtime` that bans the IP. The plugin rejects request number `maxretry` and bans the IP. With `0` or `1`, the plugin bans the IP at its second request. |
+| `enabled` | `true` | Set to `false` to disable the plugin. |
+| `urlregexps` | | A list of regexps that block or allow requests by URL. See [URL Regexp](#url-regexp). |
+| `statuscode` | | A comma separated list of status codes or ranges, for example `400,401,403-499` or `200-599`. A response with one of these codes counts as a failed request. If it is empty, each request counts toward `maxretry`. The plugin does not accept a wildcard such as `*`. |
+
+Before v0.11.0, an empty `statuscode` counted no request, and the plugin never
+banned an IP. Since v0.11.0, an empty `statuscode` makes the plugin work as a
+rate limiter.
 
 #### URL Regexp
 Urlregexp are used to defined witch part of your website will be either
