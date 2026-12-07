@@ -3,12 +3,15 @@
 package yaegi_test
 
 import (
+	"bufio"
 	"bytes"
 	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -477,5 +480,101 @@ func TestPluginIPStrategyInYaegi(t *testing.T) {
 			assert.Equal(t, http.StatusOK, serve("203.0.113.99, 198.51.100.1"), "the spoofed leftmost IP is ignored")
 			assert.Equal(t, http.StatusTooManyRequests, serve("198.51.100.1, 203.0.113.99"), "the selected IP is denied")
 		})
+	}
+}
+
+// TestPluginStreamsSSEInYaegi reproduces issue #336: with a statuscode rule,
+// Yaegi gives the compiled reverse proxy a response writer without the Flush
+// method of the plugin, so a Server-Sent Events stream stayed buffered until
+// the backend closed it.
+func TestPluginStreamsSSEInYaegi(t *testing.T) {
+	t.Parallel()
+
+	release := make(chan struct{})
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+
+		_, err := io.WriteString(w, "data: first\n\n")
+		assert.NoError(t, err)
+		assert.NoError(t, http.NewResponseController(w).Flush())
+
+		// Keep the stream open, as an SSE backend does.
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(backend.Close)
+	// Registered after backend.Close, so it runs before it.
+	t.Cleanup(func() { close(release) })
+
+	backendURL, err := url.Parse(backend.URL)
+	require.NoError(t, err)
+
+	goPath := t.TempDir()
+	copyPluginSource(t, filepath.Join("..", ".."), filepath.Join(goPath, "src", pluginImport))
+
+	i := interp.New(interp.Options{GoPath: goPath, Env: os.Environ()})
+	require.NoError(t, i.Use(stdlib.Symbols))
+
+	_, err = i.Eval(`import "` + pluginImport + `"`)
+	require.NoError(t, err)
+
+	fnCreateConfig, err := i.Eval("fail2ban.CreateConfig")
+	require.NoError(t, err)
+
+	fnNew, err := i.Eval("fail2ban.New")
+	require.NoError(t, err)
+
+	// Fill the configuration with reflection, as Traefik does.
+	cfg := fnCreateConfig.Call(nil)[0]
+	rules := cfg.Elem().FieldByName("Rules")
+	rules.FieldByName("Maxretry").SetInt(20)
+	rules.FieldByName("StatusCode").SetString("400,401,403-499")
+
+	// Traefik forwards the request with a compiled httputil.ReverseProxy.
+	results := fnNew.Call([]reflect.Value{
+		reflect.ValueOf(t.Context()),
+		reflect.ValueOf(httputil.NewSingleHostReverseProxy(backendURL)),
+		cfg,
+		reflect.ValueOf("fail2ban"),
+	})
+	require.Len(t, results, 2)
+	require.Nil(t, results[1].Interface())
+
+	handler, ok := reflect.TypeAssert[http.Handler](results[0])
+	require.True(t, ok)
+
+	front := httptest.NewServer(handler)
+	t.Cleanup(front.Close)
+
+	firstLine := make(chan string, 1)
+
+	go func() {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, front.URL, nil)
+		if !assert.NoError(t, err) {
+			return
+		}
+
+		resp, err := front.Client().Do(req)
+		if err != nil {
+			return // The test ended before the headers arrived.
+		}
+		defer resp.Body.Close()
+
+		line, err := bufio.NewReader(resp.Body).ReadString('\n')
+		if err != nil {
+			return
+		}
+
+		firstLine <- line
+	}()
+
+	select {
+	case line := <-firstLine:
+		assert.Equal(t, "data: first\n", line)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first event did not reach the client while the stream is open")
 	}
 }
