@@ -3,6 +3,7 @@ package status
 import (
 	"bufio"
 	"fmt"
+	"mime"
 	"net"
 	"net/http"
 )
@@ -28,6 +29,9 @@ type codeCatcher struct {
 	// allowedRequest is there in case of flush when the caughtFilteredCode is
 	// set, but the request should be forwarded.
 	allowedRequest bool
+	// streaming is true when the forwarded response is a stream, see
+	// isStream. The catcher then flushes after each write.
+	streaming bool
 }
 
 func newCodeCatcher(rw http.ResponseWriter, httpCodeRanges HTTPCodeRanges) *codeCatcher {
@@ -70,6 +74,10 @@ func (cc *codeCatcher) Write(buf []byte) (int, error) {
 		return i, fmt.Errorf("failed to write to response: %w", err)
 	}
 
+	if cc.streaming {
+		cc.flushResponseWriter()
+	}
+
 	return i, nil
 }
 
@@ -108,6 +116,14 @@ func (cc *codeCatcher) WriteHeader(code int) {
 
 	cc.responseWriter.WriteHeader(cc.code)
 	cc.headersSent = true
+
+	// Under Yaegi, the compiled code after this middleware (for example the
+	// Traefik reverse proxy) gets a wrapper of the catcher without the Flush
+	// method. So the catcher flushes a stream itself (issue #336).
+	cc.streaming = isStream(cc.responseWriter.Header())
+	if cc.streaming {
+		cc.flushResponseWriter()
+	}
 }
 
 // Hijack hijacks the connection.
@@ -139,9 +155,27 @@ func (cc *codeCatcher) Flush() {
 		return
 	}
 
+	cc.flushResponseWriter()
+}
+
+// flushResponseWriter flushes the wrapped ResponseWriter, if it can flush.
+func (cc *codeCatcher) flushResponseWriter() {
 	if flusher, ok := cc.responseWriter.(http.Flusher); ok {
 		flusher.Flush()
 	}
+}
+
+// isStream returns whether a response with this header is a stream that the
+// client must get as soon as the backend writes it. It is the rule of
+// httputil.ReverseProxy: a Server-Sent Events response, or a response with
+// no Content-Length.
+func isStream(header http.Header) bool {
+	mediaType, _, err := mime.ParseMediaType(header.Get("Content-Type"))
+	if err == nil && mediaType == "text/event-stream" {
+		return true
+	}
+
+	return header.Get("Content-Length") == ""
 }
 
 func (cc *codeCatcher) getCode() int {
