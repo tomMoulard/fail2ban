@@ -121,7 +121,12 @@ func (cc *codeCatcher) WriteHeader(code int) {
 	// Traefik reverse proxy) gets a wrapper of the catcher without the Flush
 	// method. So the catcher flushes a stream itself (issue #336).
 	cc.streaming = isStream(cc.responseWriter.Header())
-	if cc.streaming {
+
+	// Without a Content-Type, net/http sets it from the first body bytes, so
+	// the headers wait for the first write. A key with a nil value also stops
+	// this detection.
+	_, hasContentType := cc.responseWriter.Header()["Content-Type"]
+	if cc.streaming && hasContentType {
 		cc.flushResponseWriter()
 	}
 }
