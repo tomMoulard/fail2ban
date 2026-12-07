@@ -2,6 +2,7 @@ package status
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"testing"
 
@@ -61,6 +62,12 @@ func TestCodeCatcherFlushesStreams(t *testing.T) {
 			wantCalls: []string{"header 200", "flush", "write data: a\n\n", "flush"},
 		},
 		{
+			name:      "unknown length without Content-Type",
+			header:    map[string]string{},
+			code:      http.StatusOK,
+			wantCalls: []string{"header 200", "write data: a\n\n", "flush"},
+		},
+		{
 			name:      "known length",
 			header:    map[string]string{"Content-Type": "text/plain", "Content-Length": "10"},
 			code:      http.StatusOK,
@@ -97,4 +104,33 @@ func TestCodeCatcherFlushesStreams(t *testing.T) {
 			assert.Equal(t, test.wantCalls, rec.calls)
 		})
 	}
+}
+
+// TestCodeCatcherKeepsContentTypeSniffing checks that net/http still sets the
+// Content-Type from the body when the backend sets no Content-Type: the
+// catcher must not flush the headers before the first body bytes.
+func TestCodeCatcherKeepsContentTypeSniffing(t *testing.T) {
+	t.Parallel()
+
+	httpCodeRanges, err := NewHTTPCodeRanges([]string{"400-499"})
+	require.NoError(t, err)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		cc := newCodeCatcher(w, httpCodeRanges)
+		cc.WriteHeader(http.StatusOK)
+
+		_, err := cc.Write([]byte("<html><body>hello</body></html>"))
+		assert.NoError(t, err)
+	}))
+	t.Cleanup(server.Close)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, nil)
+	require.NoError(t, err)
+
+	resp, err := server.Client().Do(req)
+	require.NoError(t, err)
+
+	t.Cleanup(func() { assert.NoError(t, resp.Body.Close()) })
+
+	assert.Equal(t, "text/html; charset=utf-8", resp.Header.Get("Content-Type"))
 }
