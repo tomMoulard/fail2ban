@@ -14,7 +14,9 @@ type Status struct {
 	// chain will return a 403 (e.g., the ip is in the denylist)
 	Return bool
 	// Break is a flag that tells the chain to break. If Break is true, the chain
-	// will stop (e.g., the ip is in the allowlist)
+	// stops and calls the final handler without the status handler, so the
+	// request never counts toward a ban (e.g., the ip or the url is in the
+	// allowlist).
 	Break bool
 }
 
@@ -100,7 +102,9 @@ func (c *chain) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if s.Break {
-			break
+			c.final.ServeHTTP(w, r)
+
+			return
 		}
 	}
 
