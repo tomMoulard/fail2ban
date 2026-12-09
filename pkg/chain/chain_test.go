@@ -241,3 +241,25 @@ func TestChainWithStatus(t *testing.T) {
 	final.assert(t)
 	status.assert(t)
 }
+
+// https://github.com/tomMoulard/fail2ban/issues/338
+func TestChainBreakSkipsStatus(t *testing.T) {
+	t.Parallel()
+
+	handler := &mockChainHandler{
+		status:         &Status{Break: true},
+		expectedCalled: 1,
+	}
+	final := &mockHandler{expectedCalled: 1}
+	status := &mockHandler{expectedCalled: 0}
+
+	ch := New(final, data.Source{}, handler)
+	ch.WithStatus(status)
+
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.com/foo", nil)
+	ch.ServeHTTP(nil, r)
+
+	handler.assert(t)
+	final.assert(t)
+	status.assert(t)
+}

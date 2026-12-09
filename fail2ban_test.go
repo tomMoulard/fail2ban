@@ -369,6 +369,45 @@ func TestAllowlistCIDRDoesNotBan(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, finalRecorder.Code, "allowlisted CIDR IP should receive backend status")
 }
 
+// https://github.com/tomMoulard/fail2ban/issues/338
+func TestURLAllowWithStatusCodeDoesNotBan(t *testing.T) {
+	t.Parallel()
+
+	cfg := CreateConfig()
+	cfg.Rules.Bantime = "1m"
+	cfg.Rules.Findtime = "3m"
+	cfg.Rules.Maxretry = 5
+	cfg.Rules.StatusCode = "401"
+	cfg.Rules.Urlregexps = []rules.Urlregexp{
+		{Regexp: `/remote\.php/(dav|webdav)/`, Mode: "allow"},
+	}
+
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+
+	handler, err := New(t.Context(), next, cfg, "fail2ban_test")
+	require.NoError(t, err)
+
+	serve := func(path string) int {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+		req.RemoteAddr = "203.0.113.225:1234"
+
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, req)
+
+		return recorder.Code
+	}
+
+	for i := range 10 {
+		assert.Equal(t, http.StatusUnauthorized, serve("/remote.php/dav/files/franz/test.txt"),
+			"request %d to an allowed URL must reach the backend", i+1)
+	}
+
+	assert.Equal(t, http.StatusUnauthorized, serve("/login"),
+		"the allowed URL must not count toward maxretry")
+}
+
 // https://github.com/tomMoulard/fail2ban/issues/67
 func TestDeadlockWebsocket(t *testing.T) {
 	t.Parallel()
