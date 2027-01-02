@@ -32,6 +32,9 @@ type codeCatcher struct {
 	// streaming is true when the forwarded response is a stream, see
 	// isStream. The catcher then flushes after each write.
 	streaming bool
+	// hijacked is set when the connection is handed over to the backend.
+	// The wrapped ResponseWriter must not be used afterwards.
+	hijacked bool
 }
 
 func newCodeCatcher(rw http.ResponseWriter, httpCodeRanges HTTPCodeRanges) *codeCatcher {
@@ -85,7 +88,7 @@ func (cc *codeCatcher) Write(buf []byte) (int, error) {
 // the wrapped ResponseWriter, without marking headers as sent, allowing so
 // further calls.
 func (cc *codeCatcher) WriteHeader(code int) {
-	if cc.headersSent || cc.caughtFilteredCode {
+	if cc.hijacked || cc.headersSent || cc.caughtFilteredCode {
 		return
 	}
 
@@ -139,6 +142,8 @@ func (cc *codeCatcher) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 			return nil, nil, fmt.Errorf("failed to hijack connection: %w", err)
 		}
 
+		cc.hijacked = true
+
 		return conn, rw, nil
 	}
 
@@ -165,6 +170,9 @@ func (cc *codeCatcher) Flush() {
 
 // flushResponseWriter flushes the wrapped ResponseWriter, if it can flush.
 func (cc *codeCatcher) flushResponseWriter() {
+	if cc.hijacked {
+		return
+	}
 	if flusher, ok := cc.responseWriter.(http.Flusher); ok {
 		flusher.Flush()
 	}
